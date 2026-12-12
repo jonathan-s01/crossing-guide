@@ -96,7 +96,7 @@ Hidden reports and blocked users no longer count in results, points or the leade
 3. **City datasets.** Where a city publishes audible signal locations (Toronto, Montreal, Halifax and others), importing them would fill gaps. Edmonton did not appear to publish one.
 4. **Trust and moderation.** There is no moderation yet. Reports are plain text only and rate limited. If this gets real users you will want a way to hide a bad report or ban a name.
 5. **Account recovery.** The recovery code is the only way back into an account. Fine for testing, too fragile for a public launch.
-6. **Public Overpass and Nominatim are for light use.** For wider use, run your own or use a paid provider.
+6. **Public Overpass and Nominatim are for light use.** In testing from the home server, 5 of 6 large searches failed because the public Overpass servers were busy. The app retries, tries three mirrors and falls back to an older cached answer, but self-hosting Overpass is the real fix. For wider use, run your own or use a paid provider.
 7. **Native app.** If the web app proves useful, a native iPhone app could add background location and better VoiceOver integration.
 
 Map data is from OpenStreetMap contributors (openstreetmap.org/copyright).

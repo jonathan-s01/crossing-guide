@@ -125,6 +125,9 @@ export function createApp(config) {
       return await inflight.get(key);
     } catch (err) {
       console.error('Overpass error:', err.message);
+      // Better an older answer than none: the map changes slowly.
+      const old = store.cacheGet(key, Infinity);
+      if (old) return { items: old.body, fetchedAt: old.fetchedAt, cached: true, stale: true };
       throw new HttpError(502, 'The map data service is busy or unreachable. Please try again in a moment.');
     }
   }
@@ -158,7 +161,7 @@ export function createApp(config) {
       const radiusRaw = url.searchParams.get('radius') ?? 400;
       const radius = Math.round(parseCoord(radiusRaw, 100, 1000, 'radius') / 50) * 50;
 
-      const { items, fetchedAt, cached } = await getItems(lat, lon, radius);
+      const { items, fetchedAt, cached, stale } = await getItems(lat, lon, radius);
 
       const dLat = (radius / 111_000) * 1.2;
       const dLon = dLat / Math.max(0.2, Math.cos((lat * Math.PI) / 180));
@@ -173,7 +176,7 @@ export function createApp(config) {
 
       return sendJson(res, 200, {
         center, radius, crossings, summary: summarize(crossings),
-        source: { fetchedAt, cached },
+        source: { fetchedAt, cached, stale: !!stale },
       });
     }
 

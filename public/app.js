@@ -221,6 +221,7 @@
       state.crossings = data.crossings;
       state.summary = data.summary;
       state.radius = data.radius;
+      state.stale = data.source && data.source.stale ? data.source.fetchedAt : null;
       state.savedAt = Date.now();
       ls.set('cg.last', JSON.stringify({
         center, radius: data.radius, crossings: data.crossings, summary: data.summary, savedAt: state.savedAt,
@@ -283,7 +284,8 @@
     $('#results-heading').textContent =
       `${plural(items.length, 'crossing')} near ${state.center.name}`;
     $('#results-note').textContent =
-      `Nearest first, within ${state.radius} metres. Information may be incomplete or out of date.`;
+      `Nearest first, within ${state.radius} metres. Information may be incomplete or out of date.` +
+      (state.stale ? ` The map data service is busy, so the OpenStreetMap part of this list is from ${ago(state.stale)}.` : '');
 
     items.forEach((c, i) => list.append(renderCrossing(c, i)));
     if (!items.length) {

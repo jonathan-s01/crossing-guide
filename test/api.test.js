@@ -389,3 +389,39 @@ test('overpass fetch retries after a failure and explains non-JSON answers', asy
     await new Promise((r) => srv.close(r));
   }
 });
+
+test('when Overpass fails, an older cached answer is served and marked stale', async () => {
+  const lat = CENTER.lat; const lon = CENTER.lon;
+  let fail = false;
+  const flaky = http.createServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      if (fail) { res.writeHead(502); return res.end('busy'); }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ elements: [{ type: 'node', id: 1, lat, lon, tags: { highway: 'crossing' } }] }));
+    });
+  });
+  await new Promise((r) => flaky.listen(0, '127.0.0.1', r));
+  const a = createApp({
+    port: 0, host: '127.0.0.1', dataDir: null, trustProxy: false, restrictAccess: false,
+    overpassUrls: [`http://127.0.0.1:${flaky.address().port}/`],
+    nominatimUrl: 'http://127.0.0.1:1/', overpassCacheMs: -1, userAgent: 'x', geocodeIntervalMs: 0, overpassRetryDelayMs: 0,
+  });
+  await new Promise((r) => a.server.listen(0, '127.0.0.1', r));
+  const u = `http://127.0.0.1:${a.server.address().port}/api/crossings?lat=${lat}&lon=${lon}&radius=200`;
+  try {
+    const first = await (await fetch(u)).json();
+    assert.equal(first.crossings.length, 1);
+    assert.equal(first.source.stale, false);
+    fail = true;
+    const second = await fetch(u);
+    assert.equal(second.status, 200);
+    const j = await second.json();
+    assert.equal(j.crossings.length, 1);
+    assert.equal(j.source.stale, true);
+  } finally {
+    await a.close();
+    flaky.closeAllConnections?.();
+    await new Promise((r) => flaky.close(r));
+  }
+});
