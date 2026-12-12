@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Crossing Guide</title>
+  <meta name="description" content="Find out which pedestrian crossings have audible signals, push buttons and tactile paving.">
+  <meta name="theme-color" content="#0b4f8a">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Crossings">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to main content</a>
+
+  <header class="site-header">
+    <p class="brand">Crossing Guide</p>
+    <nav aria-label="Main">
+      <ul>
+        <li><a href="#/search" data-nav="search">Search</a></li>
+        <li><a href="#/leaderboard" data-nav="leaderboard">Leaderboard</a></li>
+        <li><a href="#/me" data-nav="me">My account</a></li>
+        <li><a href="#/about" data-nav="about">About</a></li>
+      </ul>
+    </nav>
+  </header>
+
+  <div id="status" class="status" role="status" aria-live="polite"></div>
+
+  <main id="main" tabindex="-1">
+
+    <!-- SEARCH -->
+    <section id="view-search" data-view="search" aria-labelledby="h-search">
+      <h1 id="h-search" tabindex="-1">Find crossings</h1>
+
+      <form id="search-form" role="search" novalidate>
+        <div class="field">
+          <label for="q">Place, address or bus stop</label>
+          <input id="q" name="q" type="search" enterkeyhint="search" autocomplete="off" autocapitalize="words" spellcheck="false">
+        </div>
+        <div class="field">
+          <label for="radius">Search distance</label>
+          <select id="radius" name="radius">
+            <option value="200">200 metres</option>
+            <option value="400" selected>400 metres</option>
+            <option value="800">800 metres</option>
+          </select>
+        </div>
+        <div class="row">
+          <button type="submit" class="primary">Search</button>
+          <button type="button" id="use-location">Use my current location</button>
+        </div>
+      </form>
+
+      <details id="matches" hidden>
+        <summary>Other places that match</summary>
+        <ul id="matches-list"></ul>
+      </details>
+
+      <div id="results-area" hidden>
+        <h2 id="results-heading" tabindex="-1">Crossings</h2>
+        <p id="results-note" class="note"></p>
+
+        <div class="field">
+          <label for="filter">Show</label>
+          <select id="filter">
+            <option value="all">All crossings</option>
+            <option value="yes">Audible signal recorded</option>
+            <option value="unknown">Audible signal unknown</option>
+            <option value="no">No audible signal</option>
+          </select>
+        </div>
+
+        <div class="row">
+          <button type="button" id="export-txt">Download as text file</button>
+          <button type="button" id="copy-txt">Copy as text</button>
+        </div>
+
+        <ol id="results" class="results"></ol>
+      </div>
+
+      <details id="add-crossing" class="add">
+        <summary>Add a crossing that is not listed</summary>
+        <div id="add-crossing-body"></div>
+      </details>
+    </section>
+
+    <!-- LEADERBOARD -->
+    <section id="view-leaderboard" data-view="leaderboard" aria-labelledby="h-leaderboard" hidden>
+      <h1 id="h-leaderboard" tabindex="-1">Leaderboard</h1>
+      <p>Points come from reports that fill in or confirm crossing details. Reports made while standing at the crossing earn the most.</p>
+      <div class="field">
+        <label for="period">Time period</label>
+        <select id="period">
+          <option value="week">Last 7 days</option>
+          <option value="month" selected>Last 30 days</option>
+          <option value="all">All time</option>
+        </select>
+      </div>
+      <p id="my-rank" class="note"></p>
+      <ol id="leaders" class="leaders"></ol>
+    </section>
+
+    <!-- ACCOUNT -->
+    <section id="view-me" data-view="me" aria-labelledby="h-me" hidden>
+      <h1 id="h-me" tabindex="-1">My account</h1>
+      <div id="me-body"></div>
+    </section>
+
+    <!-- ABOUT -->
+    <section id="view-about" data-view="about" aria-labelledby="h-about" hidden>
+      <h1 id="h-about" tabindex="-1">About Crossing Guide</h1>
+      <p>Crossing Guide shows what is known about pedestrian crossings near a place: whether a crossing has an audible signal, a push button, tactile paving or a vibrating button. It is meant for planning a route or a visit to a new area.</p>
+
+      <h2>Please read this</h2>
+      <p>The information may be missing, wrong or out of date. Signals get repaired, replaced and removed. "Unknown" means nobody has recorded it, not that the feature is absent. Use this to plan, and rely on your own skills and judgment when you cross.</p>
+
+      <h2>Where the information comes from</h2>
+      <ul>
+        <li>Map data from OpenStreetMap contributors (openstreetmap.org/copyright).</li>
+        <li>Place search from OpenStreetMap Nominatim.</li>
+        <li>Reports from people who use this app. When a report and OpenStreetMap disagree, the newer one is shown and the disagreement is stated.</li>
+      </ul>
+
+      <h2>Saving to your Home Screen</h2>
+      <p>On iPhone, open this page in Safari, choose Share, then Add to Home Screen. Do this before creating an account, because the Home Screen app keeps its own storage. If you already made an account in Safari, use your recovery code on the My account page to sign in inside the Home Screen app.</p>
+
+      <h2>Privacy</h2>
+      <p>Your display name and points are public on the leaderboard. Your search location is sent to this server to look up nearby crossings; it is not stored with your name. Reports store the crossing's location, not yours.</p>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <p>Map data &copy; OpenStreetMap contributors. Early test version.</p>
+  </footer>
+
+  <script src="/app.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,22 @@
+# Standalone setup, for when Crossing Guide lives on its own (outside the Quick Tool Box stack).
+# Inside the Quick Tool Box stack it is a service in that stack's docker-compose.yml instead.
+services:
+  crossing-guide:
+    build: .
+    image: crossing-guide:local
+    container_name: crossing-guide
+    restart: unless-stopped
+    ports:
+      - "${CROSSINGS_PORT:-3230}:3230"
+    environment:
+      PORT: "3230"
+      # Put your real email here: OpenStreetMap's services ask for a way to reach whoever makes requests.
+      CONTACT_EMAIL: "${CONTACT_EMAIL:-}"
+      # Same meaning as in Quick Tool Box. Empty means home network ranges and Tailscale only.
+      ALLOWED_NETWORKS: "${ALLOWED_NETWORKS:-}"
+      TZ: "${TZ:-America/Edmonton}"
+    volumes:
+      - crossing-guide-data:/data
+
+volumes:
+  crossing-guide-data:

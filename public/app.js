@@ -1,0 +1,732 @@
+(() => {
+  'use strict';
+
+  // ---------- small helpers ----------
+
+  const $ = (sel, root = document) => root.querySelector(sel);
+
+  function h(tag, attrs, ...kids) {
+    const el = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (v == null || v === false) continue;
+      if (k === 'class') el.className = v;
+      else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+      else if (v === true) el.setAttribute(k, '');
+      else el.setAttribute(k, v);
+    }
+    for (const kid of kids.flat()) {
+      if (kid == null || kid === false) continue;
+      el.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+    }
+    return el;
+  }
+
+  const ls = {
+    get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+    set(k, v) { try { localStorage.setItem(k, v); } catch { /* storage unavailable */ } },
+    del(k) { try { localStorage.removeItem(k); } catch { /* ignore */ } },
+  };
+
+  function ago(ms) {
+    const s = Math.max(0, (Date.now() - ms) / 1000);
+    if (s < 90) return 'just now';
+    if (s < 3600) return `${Math.round(s / 60)} minutes ago`;
+    if (s < 86400) return `${Math.round(s / 3600)} hours ago`;
+    const d = Math.round(s / 86400);
+    return d === 1 ? 'yesterday' : `${d} days ago`;
+  }
+
+  const plural = (n, one, many) => `${n} ${n === 1 ? one : many || one + 's'}`;
+
+  const statusEl = $('#status');
+  function status(message, isError = false) {
+    statusEl.classList.toggle('error', isError);
+    statusEl.textContent = '';
+    // Clearing first makes screen readers announce repeated messages.
+    setTimeout(() => { statusEl.textContent = message; }, 40);
+  }
+
+  async function api(path, { method = 'GET', body } = {}) {
+    const headers = {};
+    if (body) headers['Content-Type'] = 'application/json';
+    const token = ls.get('cg.token');
+    if (token) headers.Authorization = `Bearer ${token}`;
+    let res;
+    try {
+      res = await fetch(path, { method, headers, body: body ? JSON.stringify(body) : undefined });
+    } catch {
+      const err = new Error('Cannot reach the server. Check your connection and try again.');
+      err.offline = true;
+      throw err;
+    }
+    let data = null;
+    try { data = await res.json(); } catch { /* not JSON */ }
+    if (!res.ok) {
+      const err = new Error((data && data.error) || `Request failed (${res.status})`);
+      err.status = res.status;
+      err.data = data;
+      throw err;
+    }
+    return data;
+  }
+
+  function getPosition() {
+    return new Promise((resolve, reject) => {
+      if (!navigator.geolocation) {
+        reject(new Error('Location is not available on this device or browser.'));
+        return;
+      }
+      navigator.geolocation.getCurrentPosition(
+        (p) => resolve({ lat: p.coords.latitude, lon: p.coords.longitude }),
+        (e) => reject(new Error(e.code === 1
+          ? 'Location permission was denied. You can allow it in your browser or phone settings.'
+          : 'Could not get your location. Try again, or search by place name instead.')),
+        { enableHighAccuracy: true, timeout: 15000, maximumAge: 10000 },
+      );
+    });
+  }
+
+  // ---------- vocabulary ----------
+
+  const FIELDS = [
+    {
+      id: 'audible', label: 'Audible signal',
+      values: {
+        yes: 'Yes, it makes a sound during the walk phase',
+        no: 'No audible signal',
+        locate: 'Locator sound only (helps find the button, does not say when to walk)',
+        walk: 'Walk sound only (no locator sound)',
+      },
+    },
+    {
+      id: 'button', label: 'Push button',
+      values: { yes: 'Yes, press the button to cross', no: 'No button' },
+    },
+    {
+      id: 'tactile', label: 'Tactile paving (bumpy surface at the curb)',
+      values: { yes: 'Yes', no: 'No', incorrect: 'Present, but may be laid incorrectly' },
+    },
+    {
+      id: 'vibration', label: 'Vibrating button or arrow',
+      values: { yes: 'Yes', no: 'No' },
+    },
+  ];
+
+  const KINDS = {
+    signals: 'Traffic signals with a walk signal',
+    zebra: 'Zebra crossing',
+    marked: 'Marked crossing, no signals',
+    flashing: 'Crossing with flashing lights',
+    unmarked: 'Unmarked crossing',
+  };
+
+  const WEAK_KINDS = ['signal-node', 'unspecified'];
+
+  // ---------- state ----------
+
+  const state = {
+    center: null, // { lat, lon, name }
+    crossings: [],
+    summary: null,
+    radius: 400,
+    savedAt: null,
+  };
+
+  // ---------- routing ----------
+
+  const VIEWS = ['search', 'leaderboard', 'me', 'about'];
+  const TITLES = {
+    search: 'Find crossings', leaderboard: 'Leaderboard', me: 'My account', about: 'About',
+  };
+  let firstRoute = true;
+
+  function route() {
+    const raw = location.hash.replace(/^#\/?/, '');
+    const view = VIEWS.includes(raw) ? raw : 'search';
+    for (const section of document.querySelectorAll('[data-view]')) {
+      section.hidden = section.dataset.view !== view;
+    }
+    for (const a of document.querySelectorAll('[data-nav]')) {
+      if (a.dataset.nav === view) a.setAttribute('aria-current', 'page');
+      else a.removeAttribute('aria-current');
+    }
+    document.title = `${TITLES[view]} - Crossing Guide`;
+    if (!firstRoute) {
+      const heading = $(view === 'search' ? '#h-search' : `#h-${view}`);
+      if (heading) heading.focus();
+    }
+    firstRoute = false;
+    if (view === 'leaderboard') loadLeaderboard();
+    if (view === 'me') renderMe();
+  }
+  window.addEventListener('hashchange', route);
+
+  // ---------- search ----------
+
+  function shortName(full) {
+    return String(full).split(',').slice(0, 2).join(',').trim();
+  }
+
+  async function searchByText(q) {
+    status(`Searching for ${q}...`);
+    try {
+      const { results } = await api(`/api/geocode?q=${encodeURIComponent(q)}`);
+      if (!results.length) {
+        status(`No place found for ${q}. Try adding the city, for example "${q}, Edmonton".`, true);
+        return;
+      }
+      showMatches(results);
+      const first = results[0];
+      await loadCrossings({ lat: first.lat, lon: first.lon, name: shortName(first.name) });
+    } catch (err) {
+      if (err.offline && restoreLast(true)) return;
+      status(err.message, true);
+    }
+  }
+
+  function showMatches(results) {
+    const box = $('#matches');
+    const list = $('#matches-list');
+    list.replaceChildren();
+    if (results.length < 2) {
+      box.hidden = true;
+      return;
+    }
+    for (const r of results.slice(1)) {
+      list.append(h('li', {},
+        h('button', {
+          type: 'button',
+          onclick: () => loadCrossings({ lat: r.lat, lon: r.lon, name: shortName(r.name) }),
+        }, `Search near ${r.name}`)));
+    }
+    box.hidden = false;
+    box.open = false;
+  }
+
+  async function loadCrossings(center, { quiet = false, focusKey = null } = {}) {
+    const radius = Number($('#radius').value) || 400;
+    if (!quiet) status(`Looking up crossings near ${center.name}...`);
+    try {
+      const data = await api(`/api/crossings?lat=${center.lat}&lon=${center.lon}&radius=${radius}`);
+      state.center = center;
+      state.crossings = data.crossings;
+      state.summary = data.summary;
+      state.radius = data.radius;
+      state.savedAt = Date.now();
+      ls.set('cg.last', JSON.stringify({
+        center, radius: data.radius, crossings: data.crossings, summary: data.summary, savedAt: state.savedAt,
+      }));
+      renderResults({ focus: !focusKey });
+      if (!quiet) status(summaryText());
+      if (focusKey) focusCrossing(focusKey);
+    } catch (err) {
+      if (err.offline && restoreLast(true)) return;
+      status(err.message, true);
+    }
+  }
+
+  function summaryText() {
+    const s = state.summary;
+    if (!s || s.total === 0) {
+      return `No crossings found within ${state.radius} metres of ${state.center.name}. Try a larger search distance.`;
+    }
+    const bits = [`${s.audibleYes} with an audible signal recorded`];
+    if (s.audiblePartial) bits.push(`${s.audiblePartial} with a partial sound signal`);
+    bits.push(`${s.audibleNo} without`, `${s.audibleUnknown} unknown`);
+    return `${plural(s.total, 'crossing')} within ${state.radius} metres of ${state.center.name}. ${bits.join(', ')}.`;
+  }
+
+  function restoreLast(offline = false) {
+    let saved;
+    try { saved = JSON.parse(ls.get('cg.last') || 'null'); } catch { saved = null; }
+    if (!saved || !Array.isArray(saved.crossings)) return false;
+    state.center = saved.center;
+    state.crossings = saved.crossings;
+    state.summary = saved.summary;
+    state.radius = saved.radius;
+    state.savedAt = saved.savedAt;
+    renderResults({ focus: offline });
+    const prefix = offline ? 'You are offline. ' : '';
+    status(`${prefix}Showing your last search from ${ago(saved.savedAt)}. ${summaryText()}`, offline);
+    return true;
+  }
+
+  // ---------- rendering results ----------
+
+  function visibleCrossings() {
+    const f = $('#filter').value;
+    if (f === 'all') return state.crossings;
+    return state.crossings.filter((c) => {
+      const v = c.fields.audible.value;
+      if (f === 'yes') return v === 'yes' || v === 'locate' || v === 'walk';
+      if (f === 'no') return v === 'no';
+      return v == null;
+    });
+  }
+
+  function renderResults({ focus = false } = {}) {
+    const area = $('#results-area');
+    area.hidden = false;
+    const list = $('#results');
+    list.replaceChildren();
+    const items = visibleCrossings();
+
+    $('#results-heading').textContent =
+      `${plural(items.length, 'crossing')} near ${state.center.name}`;
+    $('#results-note').textContent =
+      `Nearest first, within ${state.radius} metres. Information may be incomplete or out of date.`;
+
+    items.forEach((c, i) => list.append(renderCrossing(c, i)));
+    if (!items.length) {
+      list.append(h('li', {}, 'No crossings match this filter.'));
+    }
+    if (focus) $('#results-heading').focus();
+  }
+
+  function focusCrossing(key) {
+    const el = document.querySelector(`[data-key="${CSS.escape(key)}"]`);
+    if (el) el.focus();
+  }
+
+  function distanceText(c) {
+    if (c.direction === 'here') return 'Right at the search point.';
+    return `About ${c.distanceM} metres ${c.direction} of the search point.`;
+  }
+
+  function sourceText(f) {
+    if (f.source === 'osm') return 'OpenStreetMap';
+    const n = f.count || 1;
+    const rep = `${plural(n, 'community report')}, last ${ago(f.lastAt)}`;
+    return f.source === 'both' ? `OpenStreetMap and ${rep}` : rep;
+  }
+
+  function valueLabel(def, value) {
+    if (def.id === 'kind') return KINDS[value] || value;
+    return def.values[value] || value;
+  }
+
+  function describeField(def, f) {
+    if (f.value == null) return h('dd', {}, 'Unknown. Nobody has recorded this yet.');
+    const dd = h('dd', {}, `${valueLabel(def, f.value)} (${sourceText(f)})`);
+    if (f.conflict && f.other) {
+      const who = f.other.source === 'osm' ? 'OpenStreetMap' : 'The community';
+      dd.append(h('div', { class: 'conflict' },
+        `Disagreement: ${who} says ${valueLabel(def, f.other.value)}. The newer information is shown.`));
+    }
+    return dd;
+  }
+
+  function renderCrossing(c, idx) {
+    const headingId = `c${idx}-h`;
+    const article = h('article', { 'aria-labelledby': headingId },
+      h('h3', { id: headingId, tabindex: '-1', 'data-key': c.key }, `${c.label}, ${c.kindLabel}`),
+      h('p', {}, distanceText(c)),
+      h('dl', {}, FIELDS.flatMap((def) => [h('dt', {}, def.label), describeField(def, c.fields[def.id])])),
+    );
+
+    if (c.notes && c.notes.length) {
+      article.append(
+        h('p', {}, 'Notes from the community:'),
+        h('ul', { class: 'notes' }, c.notes.map((n) => h('li', {}, `${n.text} (${ago(n.at)})`))),
+      );
+    }
+    if (c.osmUrl) {
+      article.append(h('p', {}, h('a', { href: c.osmUrl, rel: 'noopener' }, `View ${c.label} crossing on OpenStreetMap`)));
+    }
+
+    const details = h('details', {},
+      h('summary', {}, `Report or correct details for ${c.label}`));
+    let built = false;
+    details.addEventListener('toggle', () => {
+      if (details.open && !built) {
+        built = true;
+        details.append(buildReportForm({ crossing: c, idx }));
+      }
+    });
+    article.append(details);
+    return h('li', { class: 'crossing' }, article);
+  }
+
+  // ---------- report form ----------
+
+  function currentHint(c, def) {
+    const f = c.fields[def.id];
+    return f.value == null ? 'currently unknown' : `currently: ${def.values[f.value] || f.value}`;
+  }
+
+  function radioFieldset(name, legend, options, uid) {
+    return h('fieldset', {},
+      h('legend', {}, legend),
+      h('label', {},
+        h('input', { type: 'radio', name, value: '', checked: true }),
+        h('span', {}, 'No change or not sure')),
+      Object.entries(options).map(([value, label]) =>
+        h('label', {},
+          h('input', { type: 'radio', name, value }),
+          h('span', {}, label))),
+    );
+  }
+
+  function buildReportForm({ crossing, idx }) {
+    const isNew = !crossing;
+    const uid = isNew ? 'new' : `r${idx}`;
+    const errorEl = h('p', { class: 'form-error', role: 'alert' });
+    const form = h('form', { novalidate: true });
+
+    if (isNew) {
+      form.append(
+        h('p', {}, 'Stand at the crossing before you submit. This uses your current location to place it on the map.'),
+        h('div', { class: 'field' },
+          h('label', { for: `${uid}-label` }, 'Street name or short description'),
+          h('input', { type: 'text', id: `${uid}-label`, name: 'label', maxlength: '80' })),
+        radioFieldset('kind', 'Type of crossing', KINDS, uid),
+      );
+    } else if (WEAK_KINDS.includes(crossing.kind)) {
+      form.append(radioFieldset('kind', 'Type of crossing (currently not recorded)', KINDS, uid));
+    }
+
+    for (const def of FIELDS) {
+      const legend = isNew ? def.label : `${def.label}, ${currentHint(crossing, def)}`;
+      form.append(radioFieldset(def.id, legend, def.values, uid));
+    }
+
+    form.append(
+      h('div', { class: 'field' },
+        h('label', { for: `${uid}-note` }, 'Note (optional), for example where the button is'),
+        h('textarea', { id: `${uid}-note`, name: 'note', maxlength: '280' })),
+    );
+
+    if (!isNew) {
+      form.append(h('label', { class: 'check' },
+        h('input', { type: 'checkbox', name: 'onsite' }),
+        h('span', {}, 'I am at this crossing right now. Use my location to confirm, which earns more points.')));
+    }
+
+    if (!ls.get('cg.token')) {
+      form.append(h('div', { class: 'field' },
+        h('label', { for: `${uid}-name` }, 'Display name for the leaderboard (public)'),
+        h('input', { type: 'text', id: `${uid}-name`, name: 'name', maxlength: '30', autocomplete: 'nickname' })));
+    }
+
+    const submit = h('button', { type: 'submit', class: 'primary' }, 'Submit report');
+    form.append(errorEl, h('div', { class: 'row' }, submit));
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      errorEl.textContent = '';
+      submit.disabled = true;
+      try {
+        await submitReport(form, crossing);
+      } catch (err) {
+        errorEl.textContent = err.message;
+      } finally {
+        submit.disabled = false;
+      }
+    });
+    return form;
+  }
+
+  async function submitReport(form, crossing) {
+    const data = new FormData(form);
+    const body = {};
+    for (const f of ['audible', 'button', 'tactile', 'vibration', 'kind']) {
+      const v = data.get(f);
+      if (v) body[f] = v;
+    }
+    const note = String(data.get('note') || '').trim();
+    if (note) body.note = note;
+
+    if (!crossing) {
+      const label = String(data.get('label') || '').trim();
+      if (!label) throw new Error('Describe the crossing, for example the street name.');
+      if (!body.kind) throw new Error('Choose what type of crossing it is.');
+      body.label = label;
+    } else {
+      body.key = crossing.key;
+      if (Object.keys(body).length === 1) {
+        throw new Error('Choose at least one answer or add a note.');
+      }
+    }
+
+    let pos = null;
+    if (!crossing || data.get('onsite')) {
+      status('Getting your location...');
+      pos = await getPosition();
+      body.deviceLat = pos.lat;
+      body.deviceLon = pos.lon;
+    }
+
+    if (!ls.get('cg.token')) {
+      const name = String(data.get('name') || '').trim();
+      if (!name) throw new Error('Choose a display name for the leaderboard.');
+      const reg = await api('/api/users', { method: 'POST', body: { name } });
+      ls.set('cg.token', reg.token);
+    }
+
+    let result;
+    try {
+      result = await api('/api/reports', { method: 'POST', body });
+    } catch (err) {
+      if (err.status === 401) ls.del('cg.token');
+      throw err;
+    }
+
+    const thanks = result.points > 0
+      ? `Thank you. You earned ${plural(result.points, 'point')} and now have ${result.stats.points}.`
+      : 'Thank you. Your report was saved. You reported those details recently, so no new points this time.';
+    status(result.capped ? `${thanks} You reached today's points limit.` : thanks);
+
+    if (crossing) {
+      await loadCrossings(state.center, { quiet: true, focusKey: crossing.key });
+    } else if (pos) {
+      await loadCrossings({ lat: pos.lat, lon: pos.lon, name: 'your location' }, { quiet: true });
+      $('#add-crossing').open = false;
+    }
+  }
+
+  // ---------- export ----------
+
+  function buildText() {
+    const lines = [];
+    const date = new Date().toISOString().slice(0, 10);
+    lines.push(`Crossing Guide: crossings near ${state.center.name}`);
+    lines.push(`Search distance ${state.radius} metres. Saved ${date}.`);
+    lines.push('Data: OpenStreetMap contributors and community reports.');
+    lines.push('May be incomplete or out of date. Unknown means nobody has recorded it.');
+    lines.push('');
+    const asciiValue = (def, f) => {
+      if (f.value == null) return 'unknown';
+      const short = { yes: 'yes', no: 'no', locate: 'locator sound only', walk: 'walk sound only', incorrect: 'present, may be laid incorrectly' };
+      const src = f.source === 'osm' ? 'OSM' : f.source === 'both' ? 'OSM + community' : `community, ${f.count || 1}`;
+      return `${short[f.value] || f.value} (${src})`;
+    };
+    const items = visibleCrossings();
+    items.forEach((c, i) => {
+      lines.push(`${i + 1}. ${c.label} - ${c.kindLabel}`);
+      lines.push(`   ${c.direction === 'here' ? 'At the search point' : `${c.distanceM} m ${c.direction}`}`);
+      lines.push(`   Audible signal: ${asciiValue(FIELDS[0], c.fields.audible)}`);
+      lines.push(`   Push button: ${asciiValue(FIELDS[1], c.fields.button)}`);
+      lines.push(`   Tactile paving: ${asciiValue(FIELDS[2], c.fields.tactile)}`);
+      lines.push(`   Vibrating button: ${asciiValue(FIELDS[3], c.fields.vibration)}`);
+      for (const n of c.notes || []) lines.push(`   Note: ${n.text}`);
+      lines.push('');
+    });
+    return lines.join('\n').normalize('NFKD').replace(/[^\x09\x0a\x20-\x7e]/g, '');
+  }
+
+  function downloadText() {
+    if (!state.center) return;
+    const slug = state.center.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'crossings';
+    const blob = new Blob([buildText()], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = h('a', { href: url, download: `crossings-${slug}.txt` });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    status('Text file created. Check your Downloads or Files app.');
+  }
+
+  async function copyText() {
+    if (!state.center) return;
+    const text = buildText();
+    try {
+      await navigator.clipboard.writeText(text);
+      status('Copied the crossing list to the clipboard.');
+    } catch {
+      status('Could not copy automatically. Use Download as text file instead.', true);
+    }
+  }
+
+  // ---------- leaderboard ----------
+
+  async function loadLeaderboard() {
+    const period = $('#period').value;
+    const list = $('#leaders');
+    try {
+      const { leaders } = await api(`/api/leaderboard?period=${period}`);
+      list.replaceChildren();
+      if (!leaders.length) {
+        list.replaceWith(h('ol', { id: 'leaders', class: 'leaders' }, h('li', {}, 'No points yet for this period. Be the first.')));
+      } else {
+        const fresh = h('ol', { id: 'leaders', class: 'leaders' },
+          leaders.map((l) => h('li', {},
+            h('span', {}, `${l.name}: `),
+            h('span', { class: 'pts' }, plural(l.points, 'point')),
+            h('span', {}, `, ${plural(l.reports, 'report')}`))));
+        list.replaceWith(fresh);
+      }
+    } catch (err) {
+      status(err.message, true);
+    }
+    const mine = $('#my-rank');
+    mine.textContent = '';
+    if (ls.get('cg.token')) {
+      try {
+        const me = await api('/api/me');
+        mine.textContent = me.rank
+          ? `You are ranked ${me.rank} of all time with ${plural(me.points, 'point')}.`
+          : 'You have no points yet. Report on a crossing to get started.';
+      } catch { /* ignore */ }
+    }
+  }
+  $('#period').addEventListener('change', loadLeaderboard);
+
+  // ---------- account ----------
+
+  async function renderMe() {
+    const body = $('#me-body');
+    body.replaceChildren();
+    const token = ls.get('cg.token');
+
+    if (!token) {
+      const nameErr = h('p', { class: 'form-error', role: 'alert' });
+      const create = h('form', { novalidate: true },
+        h('h2', {}, 'Create an account'),
+        h('p', {}, 'You only need a display name. It is shown publicly on the leaderboard.'),
+        h('div', { class: 'field' },
+          h('label', { for: 'new-name' }, 'Display name'),
+          h('input', { type: 'text', id: 'new-name', maxlength: '30', autocomplete: 'nickname' })),
+        nameErr,
+        h('div', { class: 'row' }, h('button', { type: 'submit', class: 'primary' }, 'Create account')));
+      create.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        nameErr.textContent = '';
+        try {
+          const reg = await api('/api/users', { method: 'POST', body: { name: $('#new-name').value.trim() } });
+          ls.set('cg.token', reg.token);
+          status(`Account created. Welcome, ${reg.user.name}.`);
+          renderMe();
+        } catch (err) { nameErr.textContent = err.message; }
+      });
+
+      const codeErr = h('p', { class: 'form-error', role: 'alert' });
+      const restore = h('form', { novalidate: true },
+        h('h2', {}, 'Already have an account?'),
+        h('p', {}, 'Enter your recovery code to sign in on this device.'),
+        h('div', { class: 'field' },
+          h('label', { for: 'code' }, 'Recovery code'),
+          h('input', { type: 'text', id: 'code', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false' })),
+        codeErr,
+        h('div', { class: 'row' }, h('button', { type: 'submit' }, 'Sign in')));
+      restore.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        codeErr.textContent = '';
+        ls.set('cg.token', $('#code').value.trim());
+        try {
+          const me = await api('/api/me');
+          status(`Signed in as ${me.name}.`);
+          renderMe();
+        } catch {
+          ls.del('cg.token');
+          codeErr.textContent = 'That recovery code was not recognised.';
+        }
+      });
+      body.append(create, restore);
+      return;
+    }
+
+    try {
+      const me = await api('/api/me');
+      const renameErr = h('p', { class: 'form-error', role: 'alert' });
+      const rename = h('form', { novalidate: true },
+        h('div', { class: 'field' },
+          h('label', { for: 'rename' }, 'Change display name'),
+          h('input', { type: 'text', id: 'rename', maxlength: '30', value: me.name })),
+        renameErr,
+        h('div', { class: 'row' }, h('button', { type: 'submit' }, 'Save name')));
+      rename.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        renameErr.textContent = '';
+        try {
+          const updated = await api('/api/me', { method: 'PATCH', body: { name: $('#rename').value.trim() } });
+          status(`Display name changed to ${updated.name}.`);
+          renderMe();
+        } catch (err) { renameErr.textContent = err.message; }
+      });
+
+      const codeBox = h('p', { class: 'code-box' }, token);
+      const signOut = h('button', {
+        type: 'button',
+        onclick: () => {
+          if (confirm('Sign out on this device? Keep your recovery code, or you will lose access to this account.')) {
+            ls.del('cg.token');
+            status('Signed out on this device.');
+            renderMe();
+          }
+        },
+      }, 'Sign out on this device');
+
+      body.append(
+        h('p', {}, `Signed in as ${me.name}.`),
+        h('p', {}, `${plural(me.points, 'point')} from ${plural(me.reports, 'report')}.` +
+          (me.rank ? ` Ranked ${me.rank} of all time.` : '')),
+        rename,
+        h('details', {},
+          h('summary', {}, 'Show my recovery code'),
+          h('p', {}, 'Keep this somewhere safe. Anyone with this code can use your account. It lets you sign in on another device or in the Home Screen app.'),
+          codeBox),
+        h('div', { class: 'row' }, signOut),
+      );
+    } catch (err) {
+      if (err.status === 401) {
+        ls.del('cg.token');
+        renderMe();
+      } else {
+        body.append(h('p', { class: 'form-error' }, err.message));
+      }
+    }
+  }
+
+  // ---------- wiring ----------
+
+  $('#search-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const q = $('#q').value.trim();
+    if (q.length < 2) {
+      status('Type a place, address or bus stop first.', true);
+      $('#q').focus();
+      return;
+    }
+    searchByText(q);
+  });
+
+  $('#use-location').addEventListener('click', async () => {
+    status('Getting your location...');
+    try {
+      const pos = await getPosition();
+      await loadCrossings({ lat: pos.lat, lon: pos.lon, name: 'your location' });
+    } catch (err) {
+      status(err.message, true);
+    }
+  });
+
+  $('#radius').addEventListener('change', () => {
+    if (state.center) loadCrossings(state.center);
+  });
+  $('#filter').addEventListener('change', () => {
+    if (!state.center) return;
+    renderResults();
+    status(`Showing ${plural(visibleCrossings().length, 'crossing')}.`);
+  });
+  $('#export-txt').addEventListener('click', downloadText);
+  $('#copy-txt').addEventListener('click', copyText);
+
+  {
+    const add = $('#add-crossing');
+    let built = false;
+    add.addEventListener('toggle', () => {
+      if (add.open && !built) {
+        built = true;
+        $('#add-crossing-body').append(buildReportForm({ crossing: null, idx: 0 }));
+      }
+    });
+  }
+
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('/sw.js').catch(() => { /* needs HTTPS; fine without */ });
+  }
+
+  route();
+  restoreLast(false);
+})();

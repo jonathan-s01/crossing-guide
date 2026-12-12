@@ -1,0 +1,14 @@
+{
+  "name": "crossing-guide",
+  "version": "0.1.0",
+  "description": "Accessible-first web app showing pedestrian crossing info (audible signals, push buttons, tactile paving) from OpenStreetMap plus community reports.",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node server/index.js",
+    "test": "node --test test/*.test.js"
+  }
+}

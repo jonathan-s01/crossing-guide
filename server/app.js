@@ -1,0 +1,347 @@
+// HTTP server: JSON API plus static files for the web app.
+import http from 'node:http';
+import crypto from 'node:crypto';
+import { readFile, stat } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { Store } from './db.js';
+import { makeAccessCheck } from './access.js';
+import { Geocoder } from './geocode.js';
+import { fetchCrossings, labelFor } from './osm.js';
+import { aggregateReports, buildCrossing, communityOnlyItems, summarize } from './crossings.js';
+import {
+  LIMITS, ON_SITE_METRES, cleanName, cleanText, readAnswers, readDevicePosition, scoreReport,
+} from './reports.js';
+import { HttpError, RateLimiter, distanceM, parseCoord, readJson, sendJson } from './util.js';
+
+const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
+const DAY = 24 * 60 * 60 * 1000;
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.webmanifest': 'application/manifest+json',
+  '.txt': 'text/plain; charset=utf-8',
+};
+
+const SECURITY_HEADERS = {
+  'Content-Security-Policy':
+    "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; " +
+    "manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'no-referrer',
+  'Permissions-Policy': 'geolocation=(self), camera=(), microphone=()',
+};
+
+export function loadConfig(env = process.env) {
+  const contact = env.CONTACT_EMAIL || '';
+  return {
+    port: Number(env.PORT || 3000),
+    host: env.HOST || '0.0.0.0',
+    dataDir: env.DATA_DIR || './data',
+    trustProxy: env.TRUST_PROXY === '1',
+    // Only allow home network and Tailscale addresses unless told otherwise (RESTRICT_ACCESS=0).
+    restrictAccess: env.RESTRICT_ACCESS !== '0',
+    allowedNetworks: env.ALLOWED_NETWORKS || '',
+    overpassUrls: (env.OVERPASS_URLS ||
+      'https://overpass-api.de/api/interpreter,https://overpass.kumi.systems/api/interpreter')
+      .split(',').map((s) => s.trim()).filter(Boolean),
+    nominatimUrl: env.NOMINATIM_URL || 'https://nominatim.openstreetmap.org/search',
+    overpassCacheMs: Number(env.OVERPASS_CACHE_HOURS || 24) * 3600 * 1000,
+    userAgent: `CrossingGuide/0.1 (${contact || 'self-hosted test instance'})`,
+    geocodeIntervalMs: Number(env.GEOCODE_INTERVAL_MS || 1100),
+  };
+}
+
+export function createApp(config) {
+  const store = new Store(config.dataDir);
+  const addressAllowed = config.restrictAccess ? makeAccessCheck(config.allowedNetworks) : () => true;
+  const geocoder = new Geocoder({
+    url: config.nominatimUrl,
+    userAgent: config.userAgent,
+    store,
+    minIntervalMs: config.geocodeIntervalMs,
+  });
+
+  const limits = {
+    read: new RateLimiter(120, 60_000),
+    geocode: new RateLimiter(20, 60_000),
+    register: new RateLimiter(20, 60 * 60_000),
+    report: new RateLimiter(30, 60_000),
+  };
+
+  const inflight = new Map();
+
+  function clientIp(req) {
+    if (config.trustProxy) {
+      const fwd = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+      if (fwd) return fwd;
+    }
+    return req.socket.remoteAddress || 'unknown';
+  }
+
+  function requireUser(req) {
+    const m = /^Bearer (\S+)$/.exec(req.headers.authorization || '');
+    if (!m) throw new HttpError(401, 'Sign in required');
+    const hash = crypto.createHash('sha256').update(m[1]).digest('hex');
+    const user = store.userByTokenHash(hash);
+    if (!user) throw new HttpError(401, 'Sign in required');
+    return user;
+  }
+
+  function limit(limiter, key) {
+    if (!limiter.take(key)) throw new HttpError(429, 'Too many requests. Please wait a moment and try again.');
+  }
+
+  async function getItems(lat, lon, radius) {
+    const qLat = Math.round(lat * 1e4) / 1e4;
+    const qLon = Math.round(lon * 1e4) / 1e4;
+    const key = `ovp:${qLat}:${qLon}:${radius}`;
+    const hit = store.cacheGet(key, config.overpassCacheMs);
+    if (hit) return { items: hit.body, fetchedAt: hit.fetchedAt, cached: true };
+
+    if (!inflight.has(key)) {
+      const job = fetchCrossings({
+        urls: config.overpassUrls, lat: qLat, lon: qLon, radius, userAgent: config.userAgent,
+      })
+        .then((items) => {
+          store.cachePut(key, items);
+          store.upsertKnown(items, labelFor);
+          return { items, fetchedAt: Date.now(), cached: false };
+        })
+        .finally(() => inflight.delete(key));
+      inflight.set(key, job);
+    }
+    try {
+      return await inflight.get(key);
+    } catch (err) {
+      console.error('Overpass error:', err.message);
+      throw new HttpError(502, 'The map data service is busy or unreachable. Please try again in a moment.');
+    }
+  }
+
+  // ---------- API handlers ----------
+
+  async function handleApi(req, res, url) {
+    const ip = clientIp(req);
+    const route = `${req.method} ${url.pathname}`;
+
+    if (route === 'GET /api/health') {
+      return sendJson(res, 200, { ok: true });
+    }
+
+    if (route === 'GET /api/geocode') {
+      limit(limits.geocode, ip);
+      const q = (url.searchParams.get('q') || '').trim();
+      if (q.length < 2) throw new HttpError(400, 'Enter a place, address or bus stop to search for.');
+      try {
+        return sendJson(res, 200, { results: await geocoder.search(q) });
+      } catch (err) {
+        console.error('Geocode error:', err.message);
+        throw new HttpError(502, 'The place search service is busy or unreachable. Please try again in a moment.');
+      }
+    }
+
+    if (route === 'GET /api/crossings') {
+      limit(limits.read, ip);
+      const lat = parseCoord(url.searchParams.get('lat'), -90, 90, 'lat');
+      const lon = parseCoord(url.searchParams.get('lon'), -180, 180, 'lon');
+      const radiusRaw = url.searchParams.get('radius') ?? 400;
+      const radius = Math.round(parseCoord(radiusRaw, 100, 1000, 'radius') / 50) * 50;
+
+      const { items, fetchedAt, cached } = await getItems(lat, lon, radius);
+
+      const dLat = (radius / 111_000) * 1.2;
+      const dLon = dLat / Math.max(0.2, Math.cos((lat * Math.PI) / 180));
+      const community = aggregateReports(store.reportsInBox(lat - dLat, lat + dLat, lon - dLon, lon + dLon));
+      const center = { lat, lon };
+      const extra = communityOnlyItems(community, new Set(items.map((i) => i.key)), center, radius);
+
+      const crossings = [...items, ...extra]
+        .filter((i) => distanceM(lat, lon, i.lat, i.lon) <= radius)
+        .map((i) => buildCrossing(i, community, center))
+        .sort((a, b) => a.distanceM - b.distanceM);
+
+      return sendJson(res, 200, {
+        center, radius, crossings, summary: summarize(crossings),
+        source: { fetchedAt, cached },
+      });
+    }
+
+    if (route === 'POST /api/users') {
+      limit(limits.register, ip);
+      const body = await readJson(req);
+      const name = cleanName(body.name);
+      const token = crypto.randomBytes(24).toString('base64url');
+      const hash = crypto.createHash('sha256').update(token).digest('hex');
+      const id = store.createUser(name, hash);
+      if (id == null) throw new HttpError(409, 'That display name is already taken. Please choose another.');
+      return sendJson(res, 201, { token, user: { name } });
+    }
+
+    if (route === 'GET /api/me') {
+      const user = requireUser(req);
+      return sendJson(res, 200, { name: user.name, ...store.userStats(user.id) });
+    }
+
+    if (route === 'PATCH /api/me') {
+      const user = requireUser(req);
+      const body = await readJson(req);
+      const name = cleanName(body.name);
+      if (!store.renameUser(user.id, name)) {
+        throw new HttpError(409, 'That display name is already taken. Please choose another.');
+      }
+      return sendJson(res, 200, { name, ...store.userStats(user.id) });
+    }
+
+    if (route === 'GET /api/leaderboard') {
+      limit(limits.read, ip);
+      const period = url.searchParams.get('period') || 'month';
+      const spans = { week: 7 * DAY, month: 30 * DAY, all: Date.now() };
+      if (!(period in spans)) throw new HttpError(400, 'period must be week, month or all');
+      const since = period === 'all' ? 0 : Date.now() - spans[period];
+      return sendJson(res, 200, { period, leaders: store.leaderboard(since) });
+    }
+
+    if (route === 'POST /api/reports') {
+      const user = requireUser(req);
+      limit(limits.report, `u${user.id}`);
+      const body = await readJson(req);
+      return sendJson(res, 201, submitReport(user, body));
+    }
+
+    throw new HttpError(404, 'Not found');
+  }
+
+  function submitReport(user, body) {
+    const answers = readAnswers(body);
+    const note = cleanText(body.note, 280);
+    if (Object.keys(answers).length === 0 && !note) {
+      throw new HttpError(400, 'Choose at least one answer or add a note.');
+    }
+    const device = readDevicePosition(body);
+
+    if (store.reportCountSince(user.id, Date.now() - DAY) >= LIMITS.dailyReports) {
+      throw new HttpError(429, 'Daily report limit reached. Thank you, and please come back tomorrow.');
+    }
+
+    return store.tx(() => {
+      let key = body.key ? String(body.key) : null;
+      let known;
+      let isNewCrossing = false;
+      let label = null;
+
+      if (key) {
+        if (!/^(osm:node:\d{1,15}|loc:-?\d{1,3}\.\d{5}:-?\d{1,3}\.\d{5})$/.test(key)) {
+          throw new HttpError(400, 'Invalid crossing key');
+        }
+        known = store.getKnown(key);
+        if (!known) throw new HttpError(404, 'That crossing is not known yet. Search the area again, then retry.');
+      } else {
+        if (!device) throw new HttpError(400, 'Adding a crossing needs your current location. Allow location access and try again.');
+        label = cleanText(body.label, 80);
+        if (!label) throw new HttpError(400, 'Describe the crossing, for example the street name.');
+        if (!answers.kind) throw new HttpError(400, 'Choose what type of crossing it is.');
+        const near = store
+          .knownNear(device.lat, device.lon, 0.0004)
+          .filter((k) => distanceM(device.lat, device.lon, k.lat, k.lon) <= LIMITS.newCrossingDedupeMetres)[0];
+        if (near) {
+          const err = new HttpError(409, `A crossing is already recorded within ${LIMITS.newCrossingDedupeMetres} metres: ${near.label}. Report on that one instead.`);
+          err.extra = { key: near.key };
+          throw err;
+        }
+        key = `loc:${device.lat.toFixed(5)}:${device.lon.toFixed(5)}`;
+        store.addKnown(key, device.lat, device.lon, label);
+        known = store.getKnown(key);
+        isNewCrossing = true;
+      }
+
+      const onSite = !!device && distanceM(device.lat, device.lon, known.lat, known.lon) <= ON_SITE_METRES;
+      const scored = scoreReport({
+        store, userId: user.id, key, answers, osm: known.osm, onSite, isNewCrossing,
+      });
+
+      const room = Math.max(0, LIMITS.dailyPoints - store.pointsSince(user.id, Date.now() - DAY));
+      const points = Math.min(scored.total, room);
+
+      store.insertReport({
+        userId: user.id, key, lat: known.lat, lon: known.lon, label: label || null,
+        ...answers, note, onSite, points,
+      });
+
+      return {
+        ok: true, key, points, awarded: scored.awarded, onSite, newCrossing: isNewCrossing,
+        capped: points < scored.total, stats: store.userStats(user.id),
+      };
+    });
+  }
+
+  // ---------- static files ----------
+
+  async function serveStatic(req, res, url) {
+    if (req.method !== 'GET' && req.method !== 'HEAD') throw new HttpError(405, 'Method not allowed');
+    let rel;
+    try {
+      rel = decodeURIComponent(url.pathname);
+    } catch {
+      throw new HttpError(400, 'Bad path');
+    }
+    if (rel.endsWith('/')) rel += 'index.html';
+    const file = path.normalize(path.join(PUBLIC_DIR, rel));
+    if (!file.startsWith(PUBLIC_DIR + path.sep)) throw new HttpError(404, 'Not found');
+
+    let info;
+    try {
+      info = await stat(file);
+      if (!info.isFile()) throw new Error('not a file');
+    } catch {
+      throw new HttpError(404, 'Not found');
+    }
+    const etag = `W/"${info.size}-${Math.round(info.mtimeMs)}"`;
+    const headers = {
+      'Content-Type': MIME[path.extname(file)] || 'application/octet-stream',
+      'Cache-Control': 'no-cache',
+      ETag: etag,
+    };
+    if (req.headers['if-none-match'] === etag) {
+      res.writeHead(304, headers);
+      return res.end();
+    }
+    const data = await readFile(file);
+    res.writeHead(200, { ...headers, 'Content-Length': data.length });
+    res.end(req.method === 'HEAD' ? undefined : data);
+  }
+
+  const server = http.createServer(async (req, res) => {
+    for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.setHeader(k, v);
+    try {
+      const url = new URL(req.url, 'http://localhost');
+      // The container health check must work whatever the allowed list says.
+      if (url.pathname !== '/api/health' && !addressAllowed(req.socket.remoteAddress)) {
+        return sendJson(res, 403, { error: 'Forbidden' });
+      }
+      if (url.pathname.startsWith('/api/')) await handleApi(req, res, url);
+      else await serveStatic(req, res, url);
+    } catch (err) {
+      if (res.headersSent) return res.end();
+      if (err instanceof HttpError) {
+        return sendJson(res, err.status, { error: err.message, ...(err.extra || {}) });
+      }
+      console.error('Unhandled error:', err);
+      sendJson(res, 500, { error: 'Something went wrong on the server.' });
+    }
+  });
+
+  return {
+    server,
+    store,
+    close: () => new Promise((resolve) => {
+      server.close(() => { store.close(); resolve(); });
+      server.closeAllConnections?.();
+    }),
+  };
+}
