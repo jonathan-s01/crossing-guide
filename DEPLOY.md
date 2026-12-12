@@ -38,3 +38,12 @@ Run these in the Quick Tool Box folder on the server (where `docker-compose.yml`
 - Switch off: remove `crossings` from `COMPOSE_PROFILES`, then `docker compose stop crossing-guide`.
 - Remove the link: delete the marked block in `bus-times/public/app.js` and the marked line in `bus-times/public/index.html`, then rebuild bus-times.
 - Move it out: take the `crossing-guide/` folder elsewhere and run `docker compose up -d --build` inside it (its own `docker-compose.yml`). It shares no code with the other apps.
+
+## Private Overpass (Alberta) on the Quick Tool Box server
+
+The public Overpass servers are often busy, so the server runs its own copy for Alberta. It is not in this repo's compose file. In the Quick Tool Box `docker-compose.yml` there is an `overpass` service (image `wiktorn/overpass-api`, group `crossings`, `127.0.0.1:12345`, volume `overpass-data`), and crossing-guide gets `OVERPASS_URLS` pointing at it first, then the public servers.
+
+- First start imports Alberta from Geofabrik (about 350 MB download, 20 to 40 minutes), then updates hourly.
+- The import URL in the compose file names a dated file (alberta-YYMMDD.osm.pbf) because the "latest" link is a redirect the image cannot follow. Only used on first import.
+- To start over: `docker compose rm -sf overpass`, remove the `overpass-data` volume, start again.
+- Searches outside Alberta fall back to the public servers.

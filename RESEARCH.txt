@@ -39,3 +39,13 @@ WRITING BACK TO OPENSTREETMAP (later)
 - OAuth2 with PKCE, scope write_api. Register an app at openstreetmap.org/oauth2/applications/new. Redirect URIs must be https (or http://127.0.0.1).
 - Practice server: master.apis.dev.openstreetmap.org (separate account).
 - Flow: create changeset, edit element, close changeset. API base https://api.openstreetmap.org/api/0.6/
+
+EDMONTON DATA COVERAGE IN OPENSTREETMAP (measured 2026-12-12, 800 metre radius)
+Counts are crossings with the tag recorded. "Signals" means signal-controlled crossings.
+- Downtown (Jasper Ave and 101 St): 412 crossings, 215 signals. Sound 114, button 124, tactile 172, vibration 51, curb cut 18.
+- University of Alberta: 388 crossings, 63 signals. Sound 18, button 29, tactile 97, vibration 4, curb cut 1.
+- Whyte Ave and 104 St: 240 crossings, 44 signals. Sound 9, button 26, tactile 38, vibration 1, curb cut 10.
+- West Edmonton Mall: 116 crossings, 45 signals. Sound 22, button 20, tactile 19, vibration 5, curb cut 3.
+- Terwillegar (suburb): 187 crossings, 57 signals. Sound 2, button 6, tactile 2, vibration 0, curb cut 0.
+- Castle Downs (suburb): 51 crossings, 20 signals. Sound 0, button 12, tactile 13, vibration 0, curb cut 0.
+Summary: downtown is well mapped for sound (about half of its signals). Suburbs are almost empty, so community reports matter most there. Curb cuts are rarely mapped anywhere.
