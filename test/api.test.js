@@ -102,6 +102,7 @@ test('crossings: interprets OSM tags, names streets, dedupes signal nodes', asyn
   assert.equal(c1.fields.audible.source, 'osm');
   assert.equal(c1.fields.button.value, 'yes');
   assert.equal(c1.fields.tactile.value, 'yes');
+  assert.equal(c1.fields.kerb.value, 'lowered');
   assert.equal(c1.fields.vibration.value, null, 'unmapped must be null, never "no"');
   assert.equal(c1.direction, 'here');
 
@@ -228,6 +229,17 @@ test('reports: standing at the crossing earns more, and far-away device does not
   });
   assert.equal(near.json.onSite, true);
   assert.equal(near.json.points, 5); // 3 + 2 unknown bonus
+});
+
+test('reports: curb cut answers are accepted, shown, and validated', async () => {
+  const token = await register('Curb Cora');
+  const ok = await call('/api/reports', { method: 'POST', token, body: { key: 'osm:node:1002', kerb: 'flush' } });
+  assert.equal(ok.status, 201, ok.text);
+  const c2 = (await call(crossingsUrl())).json.crossings.find((c) => c.key === 'osm:node:1002');
+  assert.equal(c2.fields.kerb.value, 'flush');
+  assert.equal(c2.fields.kerb.source, 'community');
+  const bad = await call('/api/reports', { method: 'POST', token, body: { key: 'osm:node:1002', kerb: 'banana' } });
+  assert.equal(bad.status, 400);
 });
 
 test('adding a crossing: needs location, appears in results, rejects duplicates', async () => {

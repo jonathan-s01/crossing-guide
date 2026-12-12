@@ -7,6 +7,7 @@ export const ALLOWED = {
   button: ['yes', 'no'],
   tactile: ['yes', 'no', 'incorrect'],
   vibration: ['yes', 'no'],
+  kerb: ['lowered', 'flush', 'rolled', 'raised'],
   kind: REPORTABLE_KINDS,
 };
 

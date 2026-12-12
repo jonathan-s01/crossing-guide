@@ -8,12 +8,13 @@ This is an early test version. The name is a placeholder.
 
 - Search by place, address or bus stop, or use your current location. Distance 200, 400 or 800 metres.
 - Results listed nearest first, with a direction ("111 metres north") for each crossing.
-- For each crossing: audible signal, push button, tactile paving, vibrating button. "Unknown" is shown when nobody has recorded something. It never means "no".
+- For each crossing: audible signal, push button, tactile paving, vibrating button, curb cut (ramp, flush, rolled or full-height curb). "Unknown" is shown when nobody has recorded something. It never means "no".
 - When a community report and OpenStreetMap disagree, the newer one is shown and the disagreement is stated.
 - Reports from users, with an optional "I am at this crossing" check that uses the phone's location and earns more points.
 - Add a crossing that is missing from the map (you must be standing at it).
 - Leaderboard (7 days, 30 days, all time), display names only. Accounts need no email or password. A recovery code moves your account to another device.
 - Download or copy the results as a plain ASCII text file (suitable for a braille display).
+- Deep link: `?lat=53.54&lon=-113.49&name=Bus%20stop&radius=400` on the app address searches straight away (for links from Bus times).
 - Last search is kept, so it still shows when you are offline.
 - Built screen-reader-first: real headings, labelled forms, announcements for status changes, focus management on page changes, no hover-only features. The automated accessibility audit (axe) reports no violations. Please test it with VoiceOver and tell me what is awkward, because automated checks only catch part of it.
 
@@ -72,9 +73,11 @@ Open the HTTPS address in Safari, then Share, then Add to Home Screen. The Home 
 
 - `server/` is a small Node server with no dependencies. It serves the web app and a JSON API.
 - OpenStreetMap crossings come from the Overpass API and are cached for 24 hours. Place search uses Nominatim. Both are cached and rate-limited, and send a User-Agent with your `CONTACT_EMAIL`, as their usage policies require.
-- Tags read from OpenStreetMap: `highway=crossing`, `crossing=*`, `traffic_signals:sound`, `button_operated`, `tactile_paving`, `traffic_signals:vibration`. Plain `highway=traffic_signals` points near a proper crossing are dropped as duplicates.
+- Tags read from OpenStreetMap: `highway=crossing`, `crossing=*`, `traffic_signals:sound`, `button_operated`, `tactile_paving`, `traffic_signals:vibration`, `kerb`. Plain `highway=traffic_signals` points near a proper crossing are dropped as duplicates.
 - Points: 1 per answered field, 3 if you are at the crossing, plus 2 if nobody had recorded that field yet, plus 5 for adding a missing crossing. Reporting the same field on the same crossing again within 7 days earns nothing, and there is a daily cap.
 - Privacy: the server does not log requests or locations. Reports store the crossing's location, not yours.
+
+Research on open city data and wheelchair apps is in `RESEARCH.txt`.
 
 ## Known limits and sensible next steps
 

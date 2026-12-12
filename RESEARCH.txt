@@ -1,0 +1,41 @@
+CROSSING GUIDE: DATA RESEARCH (written 2026-12-12)
+Unverified items are marked "unverified". Check before relying on them.
+
+EDMONTON
+- Open data portal: data.edmonton.ca (licence: Open Government Licence - Edmonton).
+- Found: "Curb And Sidewalk LL-WGS84" (id 4feb-tv8p). Lines for curbs, sidewalks and pavement edges. Not curb ramps or crossings.
+- Found: collision reports (id brx6-rwhf) with a traffic control type, which includes marked crosswalks. Collisions only, not an inventory.
+- Not found: audible signals, curb ramps, tactile paving, signal locations. The search was truncated, so this is not proof.
+- Next steps: browse https://data.edmonton.ca/browse?q=signal in a browser. Email opendata@edmonton.ca or mapdesk@edmonton.ca and ask whether audible signal and curb ramp locations exist.
+- Edmonton Access Design Guide (standards, not data): https://www.edmonton.ca/documents/PDF/AFE-AccessDesignGuide.pdf
+- OpenStreetMap is probably the practical source for Edmonton for now.
+
+CANADA
+- Statistics Canada, Canadian Pedestrian Network Database (2025), 55 municipalities, Open Government Licence - Canada: https://www150.statcan.gc.ca/n1/pub/34-26-0004/2025001/meta-eng.htm . Unverified whether it has crossings, curb ramps or Edmonton.
+- Toronto: accessible pedestrian signals layer at https://gis.toronto.ca/arcgis/rest/services/cot_geospatial2/MapServer/4 (fields not read, unverified).
+- Ottawa: pedestrian crossover locations exist. No audible signal dataset found.
+- Calgary, Montreal, Halifax, Vancouver: not verified.
+
+UNITED STATES
+- New York City: Accessible Pedestrian Signal Locations, id de3m-c5p4 (CSV, JSON, GeoJSON). https://data.cityofnewyork.us/api/v3/views/de3m-c5p4/query.geojson?accessType=DOWNLOAD
+- Seattle: Curb Ramps (SDOT), weekly updates, public domain with attribution.
+- San Francisco: Curb Ramps on data.sf.gov, PDDL licence, planning-grade only.
+
+WHEELCHAIR APPS
+- Wheelmap (Sozialhelden, Berlin): active as of 2025-26. Stores data in OpenStreetMap as wheelchair=yes/limited/no. About places, not crossings or curb ramps.
+- accessibility.cloud (Sozialhelden): REST API, 150+ sources, 2.9 million places. An app token from a free account is needed (unverified). Licence differs per source. Places, not crossings.
+- AccessMap (University of Washington): uses OpenSidewalks data, which includes curb ramps and crossings. Mostly Washington State. Data moved to OpenSidewalks and TDEI. API unverified.
+- Euan's Guide, AXS Map: venue-focused, not researched.
+
+OPENSTREETMAP TAGS
+- kerb: flush, lowered, rolled, raised, no (no kerb), yes (kerb of unknown type). This app reads and reports flush, lowered, rolled, raised.
+- tactile_paving: yes, no.
+- traffic_signals:sound: yes, no, locate, walk.
+- traffic_signals:vibration: yes, no. Related: traffic_signals:floor_vibration, traffic_signals:arrow.
+- button_operated: yes, no.
+- OpenSidewalks schema models a curb ramp as barrier=kerb plus kerb=lowered, and a crossing as highway=footway plus footway=crossing.
+
+WRITING BACK TO OPENSTREETMAP (later)
+- OAuth2 with PKCE, scope write_api. Register an app at openstreetmap.org/oauth2/applications/new. Redirect URIs must be https (or http://127.0.0.1).
+- Practice server: master.apis.dev.openstreetmap.org (separate account).
+- Flow: create changeset, edit element, close changeset. API base https://api.openstreetmap.org/api/0.6/

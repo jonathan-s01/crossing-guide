@@ -110,6 +110,15 @@
       id: 'vibration', label: 'Vibrating button or arrow',
       values: { yes: 'Yes', no: 'No' },
     },
+    {
+      id: 'kerb', label: 'Curb cut (ramp or flat entry from sidewalk to road)',
+      values: {
+        lowered: 'Yes, a ramp or lowered curb',
+        flush: 'Yes, flush with the road (no lip)',
+        rolled: 'Rolled curb (a sloped bump, not fully flat)',
+        raised: 'No, full-height curb',
+      },
+    },
   ];
 
   const KINDS = {
@@ -429,7 +438,7 @@
   async function submitReport(form, crossing) {
     const data = new FormData(form);
     const body = {};
-    for (const f of ['audible', 'button', 'tactile', 'vibration', 'kind']) {
+    for (const f of ['audible', 'button', 'tactile', 'vibration', 'kerb', 'kind']) {
       const v = data.get(f);
       if (v) body[f] = v;
     }
@@ -496,7 +505,7 @@
     lines.push('');
     const asciiValue = (def, f) => {
       if (f.value == null) return 'unknown';
-      const short = { yes: 'yes', no: 'no', locate: 'locator sound only', walk: 'walk sound only', incorrect: 'present, may be laid incorrectly' };
+      const short = { yes: 'yes', no: 'no', locate: 'locator sound only', walk: 'walk sound only', incorrect: 'present, may be laid incorrectly', lowered: 'ramp or lowered curb', flush: 'flush with road', rolled: 'rolled curb', raised: 'no, full-height curb' };
       const src = f.source === 'osm' ? 'OSM' : f.source === 'both' ? 'OSM + community' : `community, ${f.count || 1}`;
       return `${short[f.value] || f.value} (${src})`;
     };
@@ -508,6 +517,7 @@
       lines.push(`   Push button: ${asciiValue(FIELDS[1], c.fields.button)}`);
       lines.push(`   Tactile paving: ${asciiValue(FIELDS[2], c.fields.tactile)}`);
       lines.push(`   Vibrating button: ${asciiValue(FIELDS[3], c.fields.vibration)}`);
+      lines.push(`   Curb cut: ${asciiValue(FIELDS[4], c.fields.kerb)}`);
       for (const n of c.notes || []) lines.push(`   Note: ${n.text}`);
       lines.push('');
     });
@@ -727,6 +737,24 @@
     navigator.serviceWorker.register('sw.js').catch(() => { /* needs HTTPS; fine without */ });
   }
 
+  // Deep link: ?lat=53.54&lon=-113.49&name=Bus%20stop&radius=400 searches straight away.
+  function deepLink() {
+    const q = new URLSearchParams(location.search);
+    const lat = Number(q.get('lat'));
+    const lon = Number(q.get('lon'));
+    if (!q.has('lat') || !q.has('lon') || !Number.isFinite(lat) || !Number.isFinite(lon) ||
+        Math.abs(lat) > 90 || Math.abs(lon) > 180) return false;
+    const radius = q.get('radius');
+    if (['200', '400', '800'].includes(radius)) {
+      $('#radius').value = radius;
+      state.radius = Number(radius);
+    }
+    const name = (q.get('name') || '').replace(/[\u0000-\u001f]+/g, ' ').trim().slice(0, 80) || 'the linked location';
+    history.replaceState(null, '', location.pathname + location.hash); // so a reload does not repeat it
+    loadCrossings({ lat, lon, name });
+    return true;
+  }
+
   route();
-  restoreLast(false);
+  if (!deepLink()) restoreLast(false);
 })();

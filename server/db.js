@@ -3,7 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 
-export const REPORT_FIELDS = ['audible', 'button', 'tactile', 'vibration', 'kind'];
+export const REPORT_FIELDS = ['audible', 'button', 'tactile', 'vibration', 'kerb', 'kind'];
 
 const SCHEMA = `
 PRAGMA journal_mode = WAL;
@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS reports (
   button TEXT,
   tactile TEXT,
   vibration TEXT,
+  kerb TEXT,
   kind TEXT,
   note TEXT,
   on_site INTEGER NOT NULL DEFAULT 0,
@@ -64,6 +65,9 @@ export class Store {
     }
     this.db = new DatabaseSync(file);
     this.db.exec(SCHEMA);
+    // Older databases: add columns introduced after the first release.
+    const cols = this.db.prepare('PRAGMA table_info(reports)').all().map((c) => c.name);
+    if (!cols.includes('kerb')) this.db.exec('ALTER TABLE reports ADD COLUMN kerb TEXT');
   }
 
   close() {
@@ -201,12 +205,12 @@ export class Store {
     const res = this.db
       .prepare(
         `INSERT INTO reports
-           (user_id, key, lat, lon, label, audible, button, tactile, vibration, kind, note, on_site, points, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           (user_id, key, lat, lon, label, audible, button, tactile, vibration, kerb, kind, note, on_site, points, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         r.userId, r.key, r.lat, r.lon, r.label ?? null,
-        r.audible ?? null, r.button ?? null, r.tactile ?? null, r.vibration ?? null, r.kind ?? null,
+        r.audible ?? null, r.button ?? null, r.tactile ?? null, r.vibration ?? null, r.kerb ?? null, r.kind ?? null,
         r.note ?? null, r.onSite ? 1 : 0, r.points, Date.now(),
       );
     return Number(res.lastInsertRowid);

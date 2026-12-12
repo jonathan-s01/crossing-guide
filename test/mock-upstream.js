@@ -12,7 +12,7 @@ export const OVERPASS_RESPONSE = {
   elements: [
     node(1001, 0, 0, {
       highway: 'crossing', crossing: 'traffic_signals',
-      'traffic_signals:sound': 'yes', button_operated: 'yes', tactile_paving: 'yes',
+      'traffic_signals:sound': 'yes', button_operated: 'yes', tactile_paving: 'yes', kerb: 'lowered',
     }),
     node(1002, 0.001, 0, { highway: 'crossing', crossing: 'zebra' }),
     node(1003, 0, 0.002, { highway: 'traffic_signals' }),

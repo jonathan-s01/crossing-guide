@@ -48,6 +48,7 @@ export function interpret(tags = {}) {
     button: norm(tags.button_operated, ['yes', 'no']),
     tactile: norm(tags.tactile_paving, ['yes', 'no', 'incorrect']),
     vibration: norm(tags['traffic_signals:vibration'], ['yes', 'no']),
+    kerb: norm(tags.kerb, ['lowered', 'flush', 'rolled', 'raised']),
   };
 }
 

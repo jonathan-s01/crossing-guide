@@ -48,7 +48,7 @@ export function loadConfig(env = process.env) {
     restrictAccess: env.RESTRICT_ACCESS !== '0',
     allowedNetworks: env.ALLOWED_NETWORKS || '',
     overpassUrls: (env.OVERPASS_URLS ||
-      'https://overpass-api.de/api/interpreter,https://overpass.kumi.systems/api/interpreter')
+      'https://overpass-api.de/api/interpreter,https://overpass.private.coffee/api/interpreter,https://overpass.kumi.systems/api/interpreter')
       .split(',').map((s) => s.trim()).filter(Boolean),
     nominatimUrl: env.NOMINATIM_URL || 'https://nominatim.openstreetmap.org/search',
     overpassCacheMs: Number(env.OVERPASS_CACHE_HOURS || 24) * 3600 * 1000,

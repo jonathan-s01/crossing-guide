@@ -64,7 +64,7 @@ export function buildCrossing(item, community, center) {
   const comm = community?.get(item.key) || null;
   const osm = item.osm || {};
   const fields = {};
-  for (const f of ['audible', 'button', 'tactile', 'vibration']) {
+  for (const f of ['audible', 'button', 'tactile', 'vibration', 'kerb']) {
     fields[f] = mergeField(osm[f] ?? null, item.ts || 0, comm?.fields[f]);
   }
   const osmKind = osm.kind && !WEAK_KINDS.has(osm.kind) ? osm.kind : null;
