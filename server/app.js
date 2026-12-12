@@ -54,6 +54,8 @@ export function loadConfig(env = process.env) {
     overpassCacheMs: Number(env.OVERPASS_CACHE_HOURS || 24) * 3600 * 1000,
     userAgent: `CrossingGuide/0.1 (${contact || 'self-hosted test instance'})`,
     geocodeIntervalMs: Number(env.GEOCODE_INTERVAL_MS || 1100),
+    adminToken: env.ADMIN_TOKEN || '',
+    overpassRetryDelayMs: Number(env.OVERPASS_RETRY_DELAY_MS || 3000),
   };
 }
 
@@ -72,6 +74,7 @@ export function createApp(config) {
     geocode: new RateLimiter(20, 60_000),
     register: new RateLimiter(20, 60 * 60_000),
     report: new RateLimiter(30, 60_000),
+    admin: new RateLimiter(60, 60_000),
   };
 
   const inflight = new Map();
@@ -90,6 +93,7 @@ export function createApp(config) {
     const hash = crypto.createHash('sha256').update(m[1]).digest('hex');
     const user = store.userByTokenHash(hash);
     if (!user) throw new HttpError(401, 'Sign in required');
+    if (user.blocked) throw new HttpError(403, 'This account can no longer submit reports.');
     return user;
   }
 
@@ -107,6 +111,7 @@ export function createApp(config) {
     if (!inflight.has(key)) {
       const job = fetchCrossings({
         urls: config.overpassUrls, lat: qLat, lon: qLon, radius, userAgent: config.userAgent,
+        retryDelayMs: config.overpassRetryDelayMs,
       })
         .then((items) => {
           store.cachePut(key, items);
@@ -214,6 +219,35 @@ export function createApp(config) {
       return sendJson(res, 201, submitReport(user, body));
     }
 
+    if (url.pathname.startsWith('/api/admin/')) return handleAdmin(req, res, url, ip);
+
+    throw new HttpError(404, 'Not found');
+  }
+
+  // Moderation. Off unless ADMIN_TOKEN is set. Used with curl; see README.
+  async function handleAdmin(req, res, url, ip) {
+    if (!config.adminToken) throw new HttpError(404, 'Not found');
+    limit(limits.admin, ip);
+    const given = /^Bearer (\S+)$/.exec(req.headers.authorization || '')?.[1] || '';
+    const a = crypto.createHash('sha256').update(given).digest();
+    const b = crypto.createHash('sha256').update(config.adminToken).digest();
+    if (!crypto.timingSafeEqual(a, b)) throw new HttpError(401, 'Admin token required');
+
+    const route = `${req.method} ${url.pathname}`;
+    if (route === 'GET /api/admin/reports') {
+      const key = url.searchParams.get('key');
+      return sendJson(res, 200, { reports: store.recentReports(100, key) });
+    }
+    let m = /^POST \/api\/admin\/reports\/(\d{1,12})\/(hide|unhide)$/.exec(route);
+    if (m) {
+      if (!store.setReportHidden(Number(m[1]), m[2] === 'hide')) throw new HttpError(404, 'No such report');
+      return sendJson(res, 200, { ok: true });
+    }
+    m = /^POST \/api\/admin\/users\/([^/]{1,60})\/(block|unblock)$/.exec(route);
+    if (m) {
+      if (!store.setUserBlocked(decodeURIComponent(m[1]), m[2] === 'block')) throw new HttpError(404, 'No such user');
+      return sendJson(res, 200, { ok: true });
+    }
     throw new HttpError(404, 'Not found');
   }
 

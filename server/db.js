@@ -68,6 +68,9 @@ export class Store {
     // Older databases: add columns introduced after the first release.
     const cols = this.db.prepare('PRAGMA table_info(reports)').all().map((c) => c.name);
     if (!cols.includes('kerb')) this.db.exec('ALTER TABLE reports ADD COLUMN kerb TEXT');
+    if (!cols.includes('hidden')) this.db.exec('ALTER TABLE reports ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0');
+    const ucols = this.db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
+    if (!ucols.includes('blocked')) this.db.exec('ALTER TABLE users ADD COLUMN blocked INTEGER NOT NULL DEFAULT 0');
   }
 
   close() {
@@ -100,7 +103,7 @@ export class Store {
   }
 
   userByTokenHash(hash) {
-    return this.db.prepare('SELECT id, name FROM users WHERE token_hash = ?').get(hash) || null;
+    return this.db.prepare('SELECT id, name, blocked FROM users WHERE token_hash = ?').get(hash) || null;
   }
 
   renameUser(id, name) {
@@ -115,7 +118,7 @@ export class Store {
 
   userStats(id) {
     const row = this.db
-      .prepare('SELECT COALESCE(SUM(points), 0) AS points, COUNT(*) AS reports FROM reports WHERE user_id = ?')
+      .prepare('SELECT COALESCE(SUM(points), 0) AS points, COUNT(*) AS reports FROM reports WHERE user_id = ? AND hidden = 0')
       .get(id);
     const points = Number(row.points);
     let rank = null;
@@ -123,7 +126,8 @@ export class Store {
       const r = this.db
         .prepare(
           `SELECT COUNT(*) + 1 AS rank FROM
-             (SELECT user_id, SUM(points) AS p FROM reports GROUP BY user_id)
+             (SELECT r.user_id, SUM(r.points) AS p FROM reports r JOIN users u ON u.id = r.user_id
+               WHERE r.hidden = 0 AND u.blocked = 0 GROUP BY r.user_id)
            WHERE p > ?`,
         )
         .get(points);
@@ -137,7 +141,7 @@ export class Store {
       .prepare(
         `SELECT u.name AS name, SUM(r.points) AS points, COUNT(r.id) AS reports
            FROM reports r JOIN users u ON u.id = r.user_id
-          WHERE r.created_at >= ?
+          WHERE r.created_at >= ? AND r.hidden = 0 AND u.blocked = 0
           GROUP BY u.id
          HAVING SUM(r.points) > 0
           ORDER BY points DESC, reports DESC, MIN(r.created_at) ASC
@@ -247,10 +251,33 @@ export class Store {
   reportsInBox(minLat, maxLat, minLon, maxLon) {
     return this.db
       .prepare(
-        `SELECT * FROM reports
-          WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?
-          ORDER BY created_at DESC, id DESC`,
+        `SELECT r.* FROM reports r JOIN users u ON u.id = r.user_id
+          WHERE r.hidden = 0 AND u.blocked = 0
+            AND r.lat BETWEEN ? AND ? AND r.lon BETWEEN ? AND ?
+          ORDER BY r.created_at DESC, r.id DESC`,
       )
       .all(minLat, maxLat, minLon, maxLon);
+  }
+
+  // ---- moderation ----
+  recentReports(limit = 50, key = null) {
+    const where = key ? 'WHERE r.key = ?' : '';
+    const args = key ? [key, limit] : [limit];
+    return this.db
+      .prepare(
+        `SELECT r.id, r.key, r.label, r.audible, r.button, r.tactile, r.vibration, r.kerb, r.kind,
+                r.note, r.hidden, r.created_at, u.name AS user, u.blocked AS blocked
+           FROM reports r JOIN users u ON u.id = r.user_id
+           ${where} ORDER BY r.id DESC LIMIT ?`,
+      )
+      .all(...args);
+  }
+
+  setReportHidden(id, hidden) {
+    return Number(this.db.prepare('UPDATE reports SET hidden = ? WHERE id = ?').run(hidden ? 1 : 0, id).changes) > 0;
+  }
+
+  setUserBlocked(name, blocked) {
+    return Number(this.db.prepare('UPDATE users SET blocked = ? WHERE name = ?').run(blocked ? 1 : 0, name).changes) > 0;
   }
 }

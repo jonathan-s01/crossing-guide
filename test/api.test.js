@@ -22,6 +22,8 @@ before(async () => {
     overpassCacheMs: 3600_000,
     userAgent: 'CrossingGuideTest/0.1',
     geocodeIntervalMs: 0,
+    overpassRetryDelayMs: 0,
+    adminToken: "admin-secret",
   });
   await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${app.server.address().port}`;
@@ -294,6 +296,8 @@ test('upstream failure becomes a friendly 502', async () => {
     overpassUrls: ['http://127.0.0.1:1/overpass'],
     nominatimUrl: 'http://127.0.0.1:1/nominatim',
     overpassCacheMs: 1000, userAgent: 'x', geocodeIntervalMs: 0,
+    overpassRetryDelayMs: 0,
+    adminToken: "admin-secret",
   });
   await new Promise((r) => broken.server.listen(0, '127.0.0.1', r));
   const url = `http://127.0.0.1:${broken.server.address().port}/api/crossings?lat=${lat}&lon=${lon}`;
@@ -308,6 +312,8 @@ test('access list: blocks addresses outside ALLOWED_NETWORKS but keeps the healt
     port: 0, host: '127.0.0.1', dataDir: null, trustProxy: false,
     restrictAccess: true, allowedNetworks,
     overpassUrls: [], nominatimUrl: 'http://127.0.0.1:1', overpassCacheMs: 1000, userAgent: 'x', geocodeIntervalMs: 0,
+    overpassRetryDelayMs: 0,
+    adminToken: "admin-secret",
   });
   const open = make('');                 // default: loopback, home networks, Tailscale
   const shut = make('203.0.113.0/24');   // nothing that includes this machine
@@ -319,4 +325,67 @@ test('access list: blocks addresses outside ALLOWED_NETWORKS but keeps the healt
   assert.equal((await get(shut, '/api/health')).status, 200);
   await open.close();
   await shut.close();
+});
+
+test('moderation: admin can hide a report and block a user; off without token', async () => {
+  const token = await register('Spammy Sam');
+  const rep = await call('/api/reports', { method: 'POST', token, body: { key: 'osm:node:1005', button: 'yes', note: 'bad note' } });
+  assert.equal(rep.status, 201, rep.text);
+  const find = async () => (await call(crossingsUrl())).json.crossings.find((c) => c.key === 'osm:node:1005');
+  assert.equal((await find()).fields.button.value, 'yes');
+
+  const admin = { Authorization: 'Bearer admin-secret' };
+  const adminCall = async (path, method = 'GET', auth = admin) => {
+    const res = await fetch(base + path, { method, headers: auth });
+    return { status: res.status, json: await res.json().catch(() => null) };
+  };
+  assert.equal((await adminCall('/api/admin/reports', 'GET', {})).status, 401);
+  assert.equal((await adminCall('/api/admin/reports', 'GET', { Authorization: 'Bearer wrong' })).status, 401);
+
+  const list = await adminCall('/api/admin/reports?key=osm:node:1005');
+  assert.equal(list.status, 200);
+  const mine = list.json.reports.find((r) => r.user === 'Spammy Sam');
+  assert.ok(mine);
+
+  assert.equal((await adminCall(`/api/admin/reports/${mine.id}/hide`, 'POST')).status, 200);
+  assert.notEqual((await find()).fields.button.value, 'yes', 'hidden report no longer counts');
+  assert.equal((await adminCall(`/api/admin/reports/${mine.id}/unhide`, 'POST')).status, 200);
+  assert.equal((await find()).fields.button.value, 'yes');
+
+  assert.equal((await adminCall('/api/admin/users/Spammy%20Sam/block', 'POST')).status, 200);
+  assert.notEqual((await find()).fields.button.value, 'yes', 'blocked user reports no longer count');
+  const again = await call('/api/reports', { method: 'POST', token, body: { key: 'osm:node:1005', tactile: 'yes' } });
+  assert.equal(again.status, 403);
+  const board = (await call('/api/leaderboard?period=all')).json.leaders;
+  assert.ok(!board.some((l) => l.name === 'Spammy Sam'));
+  assert.equal((await adminCall('/api/admin/users/Nobody/block', 'POST')).status, 404);
+});
+
+test('overpass fetch retries after a failure and explains non-JSON answers', async () => {
+  const { fetchCrossings } = await import('../server/osm.js');
+  let hits = 0;
+  const srv = http.createServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      hits += 1;
+      if (hits === 1 || hits >= 100) { res.writeHead(200); return res.end('<html><body>runtime error: open64</body></html>'); }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ elements: [] }));
+    });
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  try {
+    const url = `http://127.0.0.1:${srv.address().port}/`;
+    const items = await fetchCrossings({ urls: [url], lat: 1, lon: 1, radius: 100, userAgent: 't', retryDelayMs: 0 });
+    assert.deepEqual(items, []);
+    assert.equal(hits, 2);
+    hits = 100; // from now on the server always answers with an error page
+    await assert.rejects(
+      fetchCrossings({ urls: [url], lat: 1, lon: 1, radius: 100, userAgent: 't', retryDelayMs: 0, rounds: 1 }),
+      /non-JSON/,
+    );
+  } finally {
+    srv.closeAllConnections?.();
+    await new Promise((r) => srv.close(r));
+  }
 });

@@ -79,6 +79,16 @@ Open the HTTPS address in Safari, then Share, then Add to Home Screen. The Home 
 
 Research on open city data and wheelchair apps is in `RESEARCH.txt`.
 
+## Moderation
+
+Off until you set `ADMIN_TOKEN` (a long random string) in the environment. Then, with curl and the header `Authorization: Bearer <token>`:
+
+- List recent reports (with report numbers): `GET /api/admin/reports` or `GET /api/admin/reports?key=osm:node:123`
+- Hide or restore a report: `POST /api/admin/reports/<number>/hide` or `/unhide`
+- Block or unblock a user by display name: `POST /api/admin/users/<name>/block` or `/unblock`
+
+Hidden reports and blocked users no longer count in results, points or the leaderboard. Blocked users cannot submit reports. Nothing is deleted.
+
 ## Known limits and sensible next steps
 
 1. **Routes.** It searches around one place. It does not yet take a bus route or a walking route and list every crossing along it. Next step: pick two places, get a walking route from a routing service (Valhalla or OpenRouteService, both have free tiers or can be self-hosted), then query crossings along the line. Bus routes could use the city's GTFS transit data.

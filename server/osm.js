@@ -118,25 +118,34 @@ export function labelFor(streets) {
 }
 
 // Query Overpass, trying each mirror in turn.
-export async function fetchCrossings({ urls, lat, lon, radius, userAgent, timeoutMs = 30_000 }) {
+export async function fetchCrossings({ urls, lat, lon, radius, userAgent, timeoutMs = 30_000, retryDelayMs = 3000, rounds = 2 }) {
   const body = new URLSearchParams({ data: buildQuery(lat, lon, radius) });
   let lastError;
-  for (const url of urls) {
-    try {
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { 'User-Agent': userAgent, 'Content-Type': 'application/x-www-form-urlencoded' },
-        body,
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-      if (!res.ok) throw new Error(`Overpass responded ${res.status}`);
-      const data = await res.json();
-      if (data.remark && /error|timed out|out of memory/i.test(data.remark) && !data.elements?.length) {
-        throw new Error(`Overpass remark: ${data.remark}`);
+  for (let round = 0; round < rounds; round += 1) {
+    if (round > 0) await new Promise((r) => setTimeout(r, retryDelayMs));
+    for (const url of urls) {
+      try {
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { 'User-Agent': userAgent, 'Content-Type': 'application/x-www-form-urlencoded' },
+          body,
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        if (!res.ok) throw new Error(`Overpass responded ${res.status}`);
+        const text = await res.text();
+        let data;
+        try {
+          data = JSON.parse(text);
+        } catch {
+          throw new Error('Overpass sent a non-JSON answer (server error): ' + text.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').slice(0, 160));
+        }
+        if (data.remark && /error|timed out|out of memory/i.test(data.remark) && !data.elements?.length) {
+          throw new Error(`Overpass remark: ${data.remark}`);
+        }
+        return parseOverpass(data);
+      } catch (err) {
+        lastError = err;
       }
-      return parseOverpass(data);
-    } catch (err) {
-      lastError = err;
     }
   }
   throw lastError || new Error('No Overpass endpoint configured');

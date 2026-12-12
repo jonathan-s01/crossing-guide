@@ -12,6 +12,7 @@ services:
       PORT: "3230"
       # Put your real email here: OpenStreetMap's services ask for a way to reach whoever makes requests.
       CONTACT_EMAIL: "${CONTACT_EMAIL:-}"
+      ADMIN_TOKEN: "${ADMIN_TOKEN:-}"
       # Same meaning as in Quick Tool Box. Empty means home network ranges and Tailscale only.
       ALLOWED_NETWORKS: "${ALLOWED_NETWORKS:-}"
       TZ: "${TZ:-America/Edmonton}"
