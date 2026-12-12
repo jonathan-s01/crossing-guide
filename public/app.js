@@ -170,7 +170,7 @@
   async function searchByText(q) {
     status(`Searching for ${q}...`);
     try {
-      const { results } = await api(`/api/geocode?q=${encodeURIComponent(q)}`);
+      const { results } = await api(`api/geocode?q=${encodeURIComponent(q)}`);
       if (!results.length) {
         status(`No place found for ${q}. Try adding the city, for example "${q}, Edmonton".`, true);
         return;
@@ -207,7 +207,7 @@
     const radius = Number($('#radius').value) || 400;
     if (!quiet) status(`Looking up crossings near ${center.name}...`);
     try {
-      const data = await api(`/api/crossings?lat=${center.lat}&lon=${center.lon}&radius=${radius}`);
+      const data = await api(`api/crossings?lat=${center.lat}&lon=${center.lon}&radius=${radius}`);
       state.center = center;
       state.crossings = data.crossings;
       state.summary = data.summary;
@@ -459,13 +459,13 @@
     if (!ls.get('cg.token')) {
       const name = String(data.get('name') || '').trim();
       if (!name) throw new Error('Choose a display name for the leaderboard.');
-      const reg = await api('/api/users', { method: 'POST', body: { name } });
+      const reg = await api('api/users', { method: 'POST', body: { name } });
       ls.set('cg.token', reg.token);
     }
 
     let result;
     try {
-      result = await api('/api/reports', { method: 'POST', body });
+      result = await api('api/reports', { method: 'POST', body });
     } catch (err) {
       if (err.status === 401) ls.del('cg.token');
       throw err;
@@ -544,7 +544,7 @@
     const period = $('#period').value;
     const list = $('#leaders');
     try {
-      const { leaders } = await api(`/api/leaderboard?period=${period}`);
+      const { leaders } = await api(`api/leaderboard?period=${period}`);
       list.replaceChildren();
       if (!leaders.length) {
         list.replaceWith(h('ol', { id: 'leaders', class: 'leaders' }, h('li', {}, 'No points yet for this period. Be the first.')));
@@ -563,7 +563,7 @@
     mine.textContent = '';
     if (ls.get('cg.token')) {
       try {
-        const me = await api('/api/me');
+        const me = await api('api/me');
         mine.textContent = me.rank
           ? `You are ranked ${me.rank} of all time with ${plural(me.points, 'point')}.`
           : 'You have no points yet. Report on a crossing to get started.';
@@ -593,7 +593,7 @@
         e.preventDefault();
         nameErr.textContent = '';
         try {
-          const reg = await api('/api/users', { method: 'POST', body: { name: $('#new-name').value.trim() } });
+          const reg = await api('api/users', { method: 'POST', body: { name: $('#new-name').value.trim() } });
           ls.set('cg.token', reg.token);
           status(`Account created. Welcome, ${reg.user.name}.`);
           renderMe();
@@ -614,7 +614,7 @@
         codeErr.textContent = '';
         ls.set('cg.token', $('#code').value.trim());
         try {
-          const me = await api('/api/me');
+          const me = await api('api/me');
           status(`Signed in as ${me.name}.`);
           renderMe();
         } catch {
@@ -627,7 +627,7 @@
     }
 
     try {
-      const me = await api('/api/me');
+      const me = await api('api/me');
       const renameErr = h('p', { class: 'form-error', role: 'alert' });
       const rename = h('form', { novalidate: true },
         h('div', { class: 'field' },
@@ -639,7 +639,7 @@
         e.preventDefault();
         renameErr.textContent = '';
         try {
-          const updated = await api('/api/me', { method: 'PATCH', body: { name: $('#rename').value.trim() } });
+          const updated = await api('api/me', { method: 'PATCH', body: { name: $('#rename').value.trim() } });
           status(`Display name changed to ${updated.name}.`);
           renderMe();
         } catch (err) { renameErr.textContent = err.message; }
@@ -724,7 +724,7 @@
   }
 
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('/sw.js').catch(() => { /* needs HTTPS; fine without */ });
+    navigator.serviceWorker.register('sw.js').catch(() => { /* needs HTTPS; fine without */ });
   }
 
   route();
