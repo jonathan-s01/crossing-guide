@@ -53,7 +53,10 @@ export function interpret(tags = {}) {
 }
 
 export function buildQuery(lat, lon, radius) {
-  const around = `(around:${Math.round(radius)},${lat.toFixed(5)},${lon.toFixed(5)})`;
+  return buildQueryAround(`(around:${Math.round(radius)},${lat.toFixed(5)},${lon.toFixed(5)})`);
+}
+
+export function buildQueryAround(around) {
   return (
     `[out:json][timeout:25];(` +
     `node${around}[highway=crossing];` +
@@ -118,8 +121,8 @@ export function labelFor(streets) {
 }
 
 // Query Overpass, trying each mirror in turn.
-export async function fetchCrossings({ urls, lat, lon, radius, userAgent, timeoutMs = 30_000, retryDelayMs = 3000, rounds = 2 }) {
-  const body = new URLSearchParams({ data: buildQuery(lat, lon, radius) });
+export async function fetchCrossings({ urls, lat, lon, radius, around = null, userAgent, timeoutMs = 30_000, retryDelayMs = 3000, rounds = 2 }) {
+  const body = new URLSearchParams({ data: around ? buildQueryAround(around) : buildQuery(lat, lon, radius) });
   let lastError;
   for (let round = 0; round < rounds; round += 1) {
     if (round > 0) await new Promise((r) => setTimeout(r, retryDelayMs));

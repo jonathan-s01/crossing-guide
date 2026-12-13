@@ -1,5 +1,5 @@
 // Minimal service worker: lets the app open offline. API calls always go to the network.
-const CACHE = 'crossing-guide-v1';
+const CACHE = 'crossing-guide-v2';
 const SHELL = ['./', 'style.css', 'app.js', 'manifest.webmanifest', 'icons/icon.svg'];
 
 self.addEventListener('install', (event) => {

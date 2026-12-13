@@ -47,3 +47,23 @@ The public Overpass servers are often busy, so the server runs its own copy for 
 - The import URL in the compose file names a dated file (alberta-YYMMDD.osm.pbf) because the "latest" link is a redirect the image cannot follow. Only used on first import.
 - To start over: `docker compose rm -sf overpass`, remove the `overpass-data` volume, start again.
 - Searches outside Alberta fall back to the public servers.
+
+## Walking router (OSRM, Alberta) on the Quick Tool Box server
+
+Used by the "walking route" search. The `osrm` service (image `ghcr.io/project-osrm/osrm-backend`, group `crossings`, `127.0.0.1:5000`, volume `osrm-data`) serves the foot profile, and crossing-guide gets `OSRM_URL=http://127.0.0.1:5000`.
+
+Build the data once (about 350 MB download, then extract, partition and customize; it needs a few GB of disk). The volume `osrm-data` must hold `alberta.osrm*` files:
+
+    docker run --rm -v osrm-data:/data ghcr.io/project-osrm/osrm-backend osrm-extract -p /opt/foot.lua /data/alberta.osm.pbf
+    docker run --rm -v osrm-data:/data ghcr.io/project-osrm/osrm-backend osrm-partition /data/alberta.osrm
+    docker run --rm -v osrm-data:/data ghcr.io/project-osrm/osrm-backend osrm-customize /data/alberta.osrm
+
+The router does not update itself. Rebuild the files now and then (every few months is plenty for walking).
+
+## City open data
+
+Nothing to set up: the server downloads city data itself about a minute after it starts (about 2 minutes, about 65 MB added to the `crossing-guide-data` volume), then keeps it up to date. It needs outgoing internet access to the city portals (data.cityofnewyork.us, data.sfgov.org, data.calgary.ca, donnees.montreal.ca, datos.gob.es, datos.madrid.es, data.toulouse-metropole.fr, opendata.paris.fr, maps2.dcgis.dc.gov, gisportal.boston.gov).
+
+- Check: `docker compose exec crossing-guide node server/city/cli.js --list`
+- Turn it off: `CITY_SOURCES=none` in the service's environment. Stop only the automatic downloads: `CITY_AUTO_UPDATE=0`.
+- The copy of `crossing-guide/` inside Quick Tool Box is older than this folder. Copy this folder over it before rebuilding.

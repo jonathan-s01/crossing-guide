@@ -49,3 +49,17 @@ Counts are crossings with the tag recorded. "Signals" means signal-controlled cr
 - Terwillegar (suburb): 187 crossings, 57 signals. Sound 2, button 6, tactile 2, vibration 0, curb cut 0.
 - Castle Downs (suburb): 51 crossings, 20 signals. Sound 0, button 12, tactile 13, vibration 0, curb cut 0.
 Summary: downtown is well mapped for sound (about half of its signals). Suburbs are almost empty, so community reports matter most there. Curb cuts are rarely mapped anywhere.
+
+CITY DATASETS CHECKED AND IMPORTED (2026-12-12)
+Each checked by downloading it. Row counts as of this date.
+- New York audible signals, data.cityofnewyork.us de3m-c5p4: 4,556 rows, intersection points, install date per row. No licence field; NYC Open Data Terms of Use.
+- New York curb ramps, ufzp-rrqu: 217,679 ramps, survey dates 2017 to 2019, last updated 2021. Existing ramps only (no "missing" rows).
+- Calgary: the "Accessible Pedestrian Traffic Signals" page (cqiv-q7en) is a map view of the Traffic Signals table qr97-4jvx (1,827 rows). Fields accessible_pedestrian_signal and pedbuttons are Yes or No for every signal, so Calgary is the one source that says "no audible signal". Updated daily.
+- Montreal: GeoJSON in WGS84, 339 intersections, CC BY 4.0. Field PERMANENT_OU_TEMPORAIRE.
+- Madrid: 11,270 devices, CSV separated by semicolons, with latitude and longitude. The file name changes monthly, so the importer finds it through the datos.gob.es catalogue API. About 1 percent of street names are broken at the source (lost accented letters). Signals sound 8 am to 10 pm.
+- Toulouse: 502 intersections, all "En service"; 169 marked VOCAL (speaking).
+- Paris: 10,431 modules with install dates. ODbL.
+- Washington DC (2016 ADA survey, MapServer layers 0 and 3): 7,823 push button points, of which 977 are type C (accessible, with vibrating arrow), 511 older types, 6,304 "None" (not imported: unclear meaning). 34,859 curb ramp points, of which 3,885 are "Missing".
+- San Francisco curb ramps, ch9w-7kih: 50,098 corner positions; crexist 1 (ramp) or 0 (no ramp, 14,412 rows); detectablesurf gives tactile paving. PDDL.
+- Boston: 24,022 ramps, inspected 2009 to 2014. PDDL.
+- Seattle curb ramps: 46,847 rows with DETWARN_EXISTS (tactile paving). The portal shows a disclaimer but no licence, so the import exists but is off by default.

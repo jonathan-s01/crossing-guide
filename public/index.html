@@ -56,6 +56,22 @@
         </div>
       </form>
 
+      <details id="route-search" class="add">
+        <summary>Crossings along a walking route</summary>
+        <form id="route-form" novalidate>
+          <div class="field">
+            <label for="route-from">Start: place, address or bus stop (leave empty to start from your location)</label>
+            <input id="route-from" type="search" autocomplete="off" autocapitalize="words" spellcheck="false">
+          </div>
+          <div class="field">
+            <label for="route-to">End: place, address or bus stop</label>
+            <input id="route-to" type="search" autocomplete="off" autocapitalize="words" spellcheck="false">
+          </div>
+          <p class="note">Walks up to 6 kilometres in a straight line. The list is in walking order, with the distance from the start.</p>
+          <div class="row"><button type="submit" class="primary">Find crossings along the route</button></div>
+        </form>
+      </details>
+
       <details id="matches" hidden>
         <summary>Other places that match</summary>
         <ul id="matches-list"></ul>
@@ -114,7 +130,7 @@
     <!-- ABOUT -->
     <section id="view-about" data-view="about" aria-labelledby="h-about" hidden>
       <h1 id="h-about" tabindex="-1">About Crossing Guide</h1>
-      <p>Crossing Guide shows what is known about pedestrian crossings near a place: whether a crossing has an audible signal, a push button, tactile paving or a vibrating button. It is meant for planning a route or a visit to a new area.</p>
+      <p>Crossing Guide shows what is known about pedestrian crossings near a place: whether a crossing has an audible signal, a push button, tactile paving, a vibrating button or a curb cut. It is meant for planning a route or a visit to a new area.</p>
 
       <h2>Please read this</h2>
       <p>The information may be missing, wrong or out of date. Signals get repaired, replaced and removed. "Unknown" means nobody has recorded it, not that the feature is absent. Use this to plan, and rely on your own skills and judgment when you cross.</p>
@@ -123,8 +139,14 @@
       <ul>
         <li>Map data from OpenStreetMap contributors (openstreetmap.org/copyright).</li>
         <li>Place search from OpenStreetMap Nominatim.</li>
-        <li>Reports from people who use this app. When a report and OpenStreetMap disagree, the newer one is shown and the disagreement is stated.</li>
+        <li>City open data on audible signals, push buttons and curb ramps, for the cities listed below. City data is matched to the nearest mapped crossing; a city signal with no mapped crossing nearby is listed on its own.</li>
+        <li>Reports from people who use this app.</li>
       </ul>
+      <p>When sources disagree, the newer information is shown and the disagreement is stated. One exception: when a city records something for a whole intersection but OpenStreetMap describes one particular crossing there, the OpenStreetMap answer is shown. A city list only says what is there; a crossing missing from a city list is still "unknown", not "no".</p>
+
+      <h2>City open data</h2>
+      <div id="city-sources"><p>Loading the list of city data sources...</p></div>
+      <p>City data here has been changed from the original: matched to nearby crossings and reworded.</p>
 
       <h2>Saving to your Home Screen</h2>
       <p>On iPhone, open this page in Safari, choose Share, then Add to Home Screen. Do this before creating an account, because the Home Screen app keeps its own storage. If you already made an account in Safari, use your recovery code on the My account page to sign in inside the Home Screen app.</p>
@@ -135,7 +157,7 @@
   </main>
 
   <footer class="site-footer">
-    <p>Map data &copy; OpenStreetMap contributors. Early test version.</p>
+    <p>Map data &copy; OpenStreetMap contributors. City data from the open data sources listed on the About page. Early test version.</p>
   </footer>
 
   <script src="app.js" defer></script>

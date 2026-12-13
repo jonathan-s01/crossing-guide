@@ -19,6 +19,7 @@ before(async () => {
     restrictAccess: false,
     overpassUrls: [`${mock.base}/overpass`],
     nominatimUrl: `${mock.base}/nominatim`,
+    osrmUrl: `${mock.base}/osrm`,
     overpassCacheMs: 3600_000,
     userAgent: 'CrossingGuideTest/0.1',
     geocodeIntervalMs: 0,
@@ -424,4 +425,24 @@ test('when Overpass fails, an older cached answer is served and marked stale', a
     flaky.closeAllConnections?.();
     await new Promise((r) => flaky.close(r));
   }
+});
+
+test('route: lists crossings along a walking route in order, with distance along', async () => {
+  const q = `fromLat=${CENTER.lat}&fromLon=${CENTER.lon}&toLat=${CENTER.lat + 0.001}&toLon=${CENTER.lon}`;
+  const r = await call(`/api/route?${q}`);
+  assert.equal(r.status, 200, r.text);
+  assert.equal(r.json.route.distanceM, 111);
+  assert.equal(r.json.route.durationMin, 1);
+  assert.deepEqual(r.json.crossings.map((c) => c.key), ['osm:node:1001', 'osm:node:1002']);
+  assert.equal(r.json.crossings[0].alongM, 0);
+  assert.ok(r.json.crossings[1].alongM > 100 && r.json.crossings[1].alongM < 120);
+  assert.ok(r.json.crossings[0].fields.audible, 'fields are included');
+  assert.equal(r.json.summary.total, 2);
+});
+
+test('route: validates input and explains problems', async () => {
+  assert.equal((await call('/api/route?fromLat=1')).status, 400);
+  const far = await call(`/api/route?fromLat=${CENTER.lat}&fromLon=${CENTER.lon}&toLat=${CENTER.lat + 0.5}&toLon=${CENTER.lon}`);
+  assert.equal(far.status, 400);
+  assert.match(far.json.error, /too far/);
 });

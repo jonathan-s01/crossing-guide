@@ -8,12 +8,16 @@ import { fileURLToPath } from 'node:url';
 import { Store } from './db.js';
 import { makeAccessCheck } from './access.js';
 import { Geocoder } from './geocode.js';
+import { fetchWalkingRoute, aroundLine, placeAlongRoute } from './route.js';
 import { fetchCrossings, labelFor } from './osm.js';
 import { aggregateReports, buildCrossing, communityOnlyItems, summarize } from './crossings.js';
 import {
   LIMITS, ON_SITE_METRES, cleanName, cleanText, readAnswers, readDevicePosition, scoreReport,
 } from './reports.js';
 import { HttpError, RateLimiter, distanceM, parseCoord, readJson, sendJson } from './util.js';
+import { SOURCES, SOURCE_BY_ID, enabledSourceIds } from './city/sources.js';
+import { matchCity } from './city/match.js';
+import { startCityUpdater } from './city/import.js';
 
 const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const DAY = 24 * 60 * 60 * 1000;
@@ -37,6 +41,21 @@ const SECURITY_HEADERS = {
   'Permissions-Policy': 'geolocation=(self), camera=(), microphone=()',
 };
 
+const MAX_ROUTE_STRAIGHT_M = 6000;
+const MAX_ROUTE_M = 10_000;
+const ROUTE_BUFFER_M = 12;
+
+function routeBox(line, marginM) {
+  const lats = line.map((p) => p.lat);
+  const lons = line.map((p) => p.lon);
+  const dLat = marginM / 111_000;
+  const dLon = dLat / Math.max(0.2, Math.cos((lats[0] * Math.PI) / 180));
+  return {
+    minLat: Math.min(...lats) - dLat, maxLat: Math.max(...lats) + dLat,
+    minLon: Math.min(...lons) - dLon, maxLon: Math.max(...lons) + dLon,
+  };
+}
+
 export function loadConfig(env = process.env) {
   const contact = env.CONTACT_EMAIL || '';
   return {
@@ -55,7 +74,11 @@ export function loadConfig(env = process.env) {
     userAgent: `CrossingGuide/0.1 (${contact || 'self-hosted test instance'})`,
     geocodeIntervalMs: Number(env.GEOCODE_INTERVAL_MS || 1100),
     adminToken: env.ADMIN_TOKEN || '',
+    osrmUrl: env.OSRM_URL || 'http://127.0.0.1:5000',
     overpassRetryDelayMs: Number(env.OVERPASS_RETRY_DELAY_MS || 3000),
+    // City open data: which sources to use, and whether the server keeps them up to date itself.
+    citySources: enabledSourceIds(env.CITY_SOURCES),
+    cityAutoUpdate: env.CITY_AUTO_UPDATE !== '0',
   };
 }
 
@@ -75,9 +98,33 @@ export function createApp(config) {
     register: new RateLimiter(20, 60 * 60_000),
     report: new RateLimiter(30, 60_000),
     admin: new RateLimiter(60, 60_000),
+    route: new RateLimiter(10, 60_000),
   };
 
   const inflight = new Map();
+
+  const citySources = config.citySources || [];
+  const stopCityUpdater = config.cityAutoUpdate && citySources.length
+    ? startCityUpdater(store, citySources, { fetch: config.fetch || fetch, userAgent: config.userAgent })
+    : () => {};
+
+  function cityMeta() {
+    const status = store.citySourceStatus();
+    return new Map(citySources.map((id) => {
+      const s = SOURCE_BY_ID.get(id);
+      return [id, { name: s.name, dateMeaning: s.dateMeaning, dataDate: status.get(id)?.dataDate ?? null }];
+    }));
+  }
+
+  // City facts for crossings in an area, plus crossings that only the city knows about.
+  function cityFor(items, lat, lon, radius) {
+    if (!citySources.length) return { facts: new Map(), extra: [] };
+    const dLat = (radius + 60) / 111_000;
+    const dLon = dLat / Math.max(0.2, Math.cos((lat * Math.PI) / 180));
+    const rows = store.cityFeaturesInBox(lat - dLat, lat + dLat, lon - dLon, lon + dLon, citySources);
+    if (!rows.length) return { facts: new Map(), extra: [] };
+    return matchCity(items, rows, cityMeta());
+  }
 
   function clientIp(req) {
     if (config.trustProxy) {
@@ -104,13 +151,16 @@ export function createApp(config) {
   async function getItems(lat, lon, radius) {
     const qLat = Math.round(lat * 1e4) / 1e4;
     const qLon = Math.round(lon * 1e4) / 1e4;
-    const key = `ovp:${qLat}:${qLon}:${radius}`;
+    return cachedOverpass(`ovp:${qLat}:${qLon}:${radius}`, { lat: qLat, lon: qLon, radius });
+  }
+
+  async function cachedOverpass(key, queryArgs) {
     const hit = store.cacheGet(key, config.overpassCacheMs);
     if (hit) return { items: hit.body, fetchedAt: hit.fetchedAt, cached: true };
 
     if (!inflight.has(key)) {
       const job = fetchCrossings({
-        urls: config.overpassUrls, lat: qLat, lon: qLon, radius, userAgent: config.userAgent,
+        urls: config.overpassUrls, ...queryArgs, userAgent: config.userAgent,
         retryDelayMs: config.overpassRetryDelayMs,
       })
         .then((items) => {
@@ -168,15 +218,82 @@ export function createApp(config) {
       const community = aggregateReports(store.reportsInBox(lat - dLat, lat + dLat, lon - dLon, lon + dLon));
       const center = { lat, lon };
       const extra = communityOnlyItems(community, new Set(items.map((i) => i.key)), center, radius);
+      const mapped = [...items, ...extra];
+      const city = cityFor(mapped, lat, lon, radius);
+      const cityOnly = city.extra.filter((i) => distanceM(lat, lon, i.lat, i.lon) <= radius);
+      if (cityOnly.length) store.upsertKnown(cityOnly, labelFor);
 
-      const crossings = [...items, ...extra]
+      const crossings = [...mapped, ...cityOnly]
         .filter((i) => distanceM(lat, lon, i.lat, i.lon) <= radius)
-        .map((i) => buildCrossing(i, community, center))
+        .map((i) => buildCrossing(i, community, center, city.facts))
         .sort((a, b) => a.distanceM - b.distanceM);
 
       return sendJson(res, 200, {
         center, radius, crossings, summary: summarize(crossings),
         source: { fetchedAt, cached, stale: !!stale },
+        cityCredits: creditsFor(crossings, city.facts),
+      });
+    }
+
+    if (route === 'GET /api/sources') {
+      limit(limits.read, ip);
+      const status = store.citySourceStatus();
+      return sendJson(res, 200, {
+        sources: SOURCES.map((s) => {
+          const st = status.get(s.id) || {};
+          return {
+            id: s.id, name: s.name, title: s.title, covers: s.covers, page: s.page, licence: s.licence, credit: s.credit,
+            enabled: citySources.includes(s.id), off: s.off || null,
+            rows: st.rows || 0, dataDate: st.dataDate ?? null, importedAt: st.importedAt ?? null,
+            lastError: st.lastError || null,
+          };
+        }),
+      });
+    }
+
+    if (route === 'GET /api/route') {
+      limit(limits.route, ip);
+      const from = {
+        lat: parseCoord(url.searchParams.get('fromLat'), -90, 90, 'fromLat'),
+        lon: parseCoord(url.searchParams.get('fromLon'), -180, 180, 'fromLon'),
+      };
+      const to = {
+        lat: parseCoord(url.searchParams.get('toLat'), -90, 90, 'toLat'),
+        lon: parseCoord(url.searchParams.get('toLon'), -180, 180, 'toLon'),
+      };
+      if (distanceM(from.lat, from.lon, to.lat, to.lon) > MAX_ROUTE_STRAIGHT_M) {
+        throw new HttpError(400, 'Those places are too far apart. Walking routes up to 6 kilometres are supported.');
+      }
+      const walk = await fetchWalkingRoute({ url: config.osrmUrl, from, to });
+      if (walk.distanceM > MAX_ROUTE_M) {
+        throw new HttpError(400, 'The walking route is longer than 10 kilometres, which is more than this can list.');
+      }
+      const routeKey = `rte:${Math.round(from.lat * 1e4)}:${Math.round(from.lon * 1e4)}:${Math.round(to.lat * 1e4)}:${Math.round(to.lon * 1e4)}`;
+      const { items, fetchedAt, cached, stale } = await cachedOverpass(routeKey, { around: aroundLine(walk.line, ROUTE_BUFFER_M) });
+
+      const placed = placeAlongRoute(walk.line, items).filter((p) => p.offM <= ROUTE_BUFFER_M);
+      const box = routeBox(walk.line, 40);
+      const community = aggregateReports(store.reportsInBox(box.minLat, box.maxLat, box.minLon, box.maxLon));
+      const known = new Set(items.map((i) => i.key));
+      const communityExtra = communityOnlyItems(community, known, { lat: from.lat, lon: from.lon }, Infinity);
+      const mid = { lat: (box.minLat + box.maxLat) / 2, lon: (box.minLon + box.maxLon) / 2 };
+      const reach = distanceM(mid.lat, mid.lon, box.maxLat, box.maxLon);
+      const city = cityFor([...items, ...communityExtra], mid.lat, mid.lon, reach);
+      const onRoute = (list) => placeAlongRoute(walk.line, list).filter((p) => p.offM <= ROUTE_BUFFER_M);
+      const cityOnly = onRoute(city.extra).map((p) => p.item);
+      if (cityOnly.length) store.upsertKnown(cityOnly, labelFor);
+      const extraPlaced = onRoute([...communityExtra, ...cityOnly]);
+
+      const crossings = [...placed, ...extraPlaced]
+        .sort((a, b) => a.alongM - b.alongM)
+        .map((p) => ({
+          ...buildCrossing(p.item, community, from, city.facts),
+          alongM: p.alongM, offM: p.offM, distanceM: p.alongM, direction: null,
+        }));
+      return sendJson(res, 200, {
+        route: { distanceM: walk.distanceM, durationMin: Math.max(1, Math.round(walk.durationS / 60)), from, to },
+        crossings, summary: summarize(crossings), source: { fetchedAt, cached, stale: !!stale },
+        cityCredits: creditsFor(crossings, city.facts),
       });
     }
 
@@ -254,6 +371,27 @@ export function createApp(config) {
     throw new HttpError(404, 'Not found');
   }
 
+  // Which city sources contributed to a result, with the credit their licences ask for.
+  function creditsFor(crossings, facts) {
+    const ids = new Set();
+    for (const c of crossings) {
+      for (const f of Object.values(facts.get(c.key) || {})) ids.add(f.sourceId);
+      if (c.citySource) ids.add(c.citySource);
+    }
+    return [...ids].map((id) => SOURCE_BY_ID.get(id)).filter(Boolean)
+      .map((s) => ({ id: s.id, name: s.name, credit: s.credit, licence: s.licence, page: s.page }));
+  }
+
+  // What OpenStreetMap and the city already say about a crossing, for the "nobody knew" bonus.
+  function knownFacts(key, known) {
+    const facts = { ...(known.osm || {}) };
+    const item = { key, lat: known.lat, lon: known.lon, osm: known.osm };
+    const city = cityFor(key.startsWith('city:') ? [] : [item], known.lat, known.lon, 60);
+    for (const [f, fact] of Object.entries(city.facts.get(key) || {})) facts[f] ??= fact.value;
+    if (key.startsWith('city:')) facts.kind ??= city.extra.find((e) => e.key === key)?.cityKind;
+    return facts;
+  }
+
   function submitReport(user, body) {
     const answers = readAnswers(body);
     const note = cleanText(body.note, 280);
@@ -273,7 +411,7 @@ export function createApp(config) {
       let label = null;
 
       if (key) {
-        if (!/^(osm:node:\d{1,15}|loc:-?\d{1,3}\.\d{5}:-?\d{1,3}\.\d{5})$/.test(key)) {
+        if (!/^(osm:node:\d{1,15}|loc:-?\d{1,3}\.\d{5}:-?\d{1,3}\.\d{5}|city:[a-z0-9-]{2,30}:[A-Za-z0-9._,:-]{1,60})$/.test(key)) {
           throw new HttpError(400, 'Invalid crossing key');
         }
         known = store.getKnown(key);
@@ -299,7 +437,7 @@ export function createApp(config) {
 
       const onSite = !!device && distanceM(device.lat, device.lon, known.lat, known.lon) <= ON_SITE_METRES;
       const scored = scoreReport({
-        store, userId: user.id, key, answers, osm: known.osm, onSite, isNewCrossing,
+        store, userId: user.id, key, answers, osm: knownFacts(key, known), onSite, isNewCrossing,
       });
 
       const room = Math.max(0, LIMITS.dailyPoints - store.pointsSince(user.id, Date.now() - DAY));
@@ -377,6 +515,7 @@ export function createApp(config) {
     server,
     store,
     close: () => new Promise((resolve) => {
+      stopCityUpdater();
       server.close(() => { store.close(); resolve(); });
       server.closeAllConnections?.();
     }),

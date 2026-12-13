@@ -41,6 +41,17 @@ export function startMock() {
       });
       return;
     }
+    if (req.url.startsWith('/osrm/route/v1/foot/')) {
+      counts.osrm = (counts.osrm || 0) + 1;
+      if (req.url.includes('noroute')) { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ code: 'NoRoute' })); }
+      // A straight walk north from the test centre, 0.001 degrees (about 111 m).
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        code: 'Ok',
+        routes: [{ distance: 111.2, duration: 80, geometry: { coordinates: [[CENTER.lon, CENTER.lat], [CENTER.lon, CENTER.lat + 0.0005], [CENTER.lon, CENTER.lat + 0.001]] } }],
+      }));
+      return;
+    }
     if (req.url.startsWith('/nominatim')) {
       counts.nominatim += 1;
       res.writeHead(200, { 'Content-Type': 'application/json' });

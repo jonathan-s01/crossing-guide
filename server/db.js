@@ -49,6 +49,35 @@ CREATE INDEX IF NOT EXISTS reports_key ON reports(key, created_at);
 CREATE INDEX IF NOT EXISTS reports_user ON reports(user_id, created_at);
 CREATE INDEX IF NOT EXISTS reports_pos ON reports(lat, lon);
 
+-- Facts from city open data, one row per city point (signal, beacon or curb ramp).
+CREATE TABLE IF NOT EXISTS city_features (
+  source TEXT NOT NULL,
+  ext_id TEXT NOT NULL,
+  lat REAL NOT NULL,
+  lon REAL NOT NULL,
+  type TEXT NOT NULL,
+  scope TEXT,
+  audible TEXT,
+  button TEXT,
+  vibration TEXT,
+  tactile TEXT,
+  kerb TEXT,
+  label TEXT,
+  detail TEXT,
+  observed_at INTEGER,
+  PRIMARY KEY (source, ext_id)
+);
+CREATE INDEX IF NOT EXISTS city_pos ON city_features(lat, lon);
+
+CREATE TABLE IF NOT EXISTS city_sources (
+  id TEXT PRIMARY KEY,
+  rows INTEGER NOT NULL DEFAULT 0,
+  data_date INTEGER,
+  imported_at INTEGER,
+  last_attempt INTEGER,
+  last_error TEXT
+);
+
 CREATE TABLE IF NOT EXISTS cache (
   key TEXT PRIMARY KEY,
   body TEXT NOT NULL,
@@ -163,6 +192,65 @@ export class Store {
     this.db
       .prepare('INSERT OR REPLACE INTO cache (key, body, fetched_at) VALUES (?, ?, ?)')
       .run(key, JSON.stringify(body), Date.now());
+  }
+
+  // ---- city open data ----
+  replaceCityFeatures(source, features, dataDate) {
+    const del = this.db.prepare('DELETE FROM city_features WHERE source = ?');
+    const ins = this.db.prepare(
+      `INSERT OR REPLACE INTO city_features
+         (source, ext_id, lat, lon, type, scope, audible, button, vibration, tactile, kerb, label, detail, observed_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    return this.tx(() => {
+      del.run(source);
+      for (const f of features) {
+        ins.run(
+          source, f.extId, f.lat, f.lon, f.type, f.scope ?? null, f.audible ?? null, f.button ?? null,
+          f.vibration ?? null, f.tactile ?? null, f.kerb ?? null, f.label || null, f.detail ?? null, f.observedAt ?? null,
+        );
+      }
+      const rows = Number(this.db.prepare('SELECT COUNT(*) AS n FROM city_features WHERE source = ?').get(source).n);
+      const now = Date.now();
+      this.db
+        .prepare(
+          `INSERT INTO city_sources (id, rows, data_date, imported_at, last_attempt, last_error)
+           VALUES (?, ?, ?, ?, ?, NULL)
+           ON CONFLICT(id) DO UPDATE SET rows = excluded.rows, data_date = excluded.data_date,
+             imported_at = excluded.imported_at, last_attempt = excluded.last_attempt, last_error = NULL`,
+        )
+        .run(source, rows, dataDate ?? null, now, now);
+      return rows;
+    });
+  }
+
+  recordCityFailure(source, message) {
+    this.db
+      .prepare(
+        `INSERT INTO city_sources (id, last_attempt, last_error) VALUES (?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET last_attempt = excluded.last_attempt, last_error = excluded.last_error`,
+      )
+      .run(source, Date.now(), String(message).slice(0, 500));
+  }
+
+  citySourceStatus() {
+    const rows = this.db.prepare('SELECT * FROM city_sources').all();
+    return new Map(rows.map((r) => [r.id, {
+      rows: Number(r.rows), dataDate: r.data_date == null ? null : Number(r.data_date),
+      importedAt: r.imported_at == null ? null : Number(r.imported_at),
+      lastAttempt: r.last_attempt == null ? null : Number(r.last_attempt), lastError: r.last_error,
+    }]));
+  }
+
+  cityFeaturesInBox(minLat, maxLat, minLon, maxLon, sources) {
+    if (!sources.length) return [];
+    const marks = sources.map(() => '?').join(',');
+    return this.db
+      .prepare(
+        `SELECT * FROM city_features
+          WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ? AND source IN (${marks})`,
+      )
+      .all(minLat, maxLat, minLon, maxLon, ...sources);
   }
 
   // ---- known crossings ----

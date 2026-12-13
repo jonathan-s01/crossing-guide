@@ -36,6 +36,9 @@
     return d === 1 ? 'yesterday' : `${d} days ago`;
   }
 
+  const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  const monthYear = (ms) => { const d = new Date(ms); return `${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`; };
+
   const plural = (n, one, many) => `${n} ${n === 1 ? one : many || one + 's'}`;
 
   const statusEl = $('#status');
@@ -167,6 +170,7 @@
     firstRoute = false;
     if (view === 'leaderboard') loadLeaderboard();
     if (view === 'me') renderMe();
+    if (view === 'about') loadSources();
   }
   window.addEventListener('hashchange', route);
 
@@ -213,18 +217,22 @@
   }
 
   async function loadCrossings(center, { quiet = false, focusKey = null } = {}) {
+    if (state.route && focusKey) return refreshRoute(focusKey);
     const radius = Number($('#radius').value) || 400;
     if (!quiet) status(`Looking up crossings near ${center.name}...`);
     try {
       const data = await api(`api/crossings?lat=${center.lat}&lon=${center.lon}&radius=${radius}`);
+      state.route = null;
       state.center = center;
       state.crossings = data.crossings;
       state.summary = data.summary;
       state.radius = data.radius;
       state.stale = data.source && data.source.stale ? data.source.fetchedAt : null;
+      state.credits = data.cityCredits || [];
       state.savedAt = Date.now();
       ls.set('cg.last', JSON.stringify({
         center, radius: data.radius, crossings: data.crossings, summary: data.summary, savedAt: state.savedAt,
+        credits: state.credits, route: null,
       }));
       renderResults({ focus: !focusKey });
       if (!quiet) status(summaryText());
@@ -237,6 +245,11 @@
 
   function summaryText() {
     const s = state.summary;
+    if (state.route) {
+      if (!s || s.total === 0) return `No crossings found on or next to the walking route ${state.center.name}.`;
+      const b = [`${s.audibleYes} with an audible signal recorded`, `${s.audibleNo} without`, `${s.audibleUnknown} unknown`];
+      return `${plural(s.total, 'crossing')} on or next to the walking route ${state.center.name}, about ${state.route.distanceM} metres. ${b.join(', ')}.`;
+    }
     if (!s || s.total === 0) {
       return `No crossings found within ${state.radius} metres of ${state.center.name}. Try a larger search distance.`;
     }
@@ -254,7 +267,9 @@
     state.crossings = saved.crossings;
     state.summary = saved.summary;
     state.radius = saved.radius;
+    state.route = saved.route || null;
     state.savedAt = saved.savedAt;
+    state.credits = saved.credits || [];
     renderResults({ focus: offline });
     const prefix = offline ? 'You are offline. ' : '';
     status(`${prefix}Showing your last search from ${ago(saved.savedAt)}. ${summaryText()}`, offline);
@@ -281,10 +296,12 @@
     list.replaceChildren();
     const items = visibleCrossings();
 
-    $('#results-heading').textContent =
-      `${plural(items.length, 'crossing')} near ${state.center.name}`;
-    $('#results-note').textContent =
-      `Nearest first, within ${state.radius} metres. Information may be incomplete or out of date.` +
+    $('#results-heading').textContent = state.route
+      ? `${plural(items.length, 'crossing')} on the walk ${state.center.name}`
+      : `${plural(items.length, 'crossing')} near ${state.center.name}`;
+    $('#results-note').textContent = (state.route
+      ? `In walking order from the start. The walk is about ${state.route.distanceM} metres, roughly ${plural(state.route.durationMin, 'minute')}. These crossings are on or next to the route, and the route may not use every one. Information may be incomplete or out of date.`
+      : `Nearest first, within ${state.radius} metres. Information may be incomplete or out of date.`) +
       (state.stale ? ` The map data service is busy, so the OpenStreetMap part of this list is from ${ago(state.stale)}.` : '');
 
     items.forEach((c, i) => list.append(renderCrossing(c, i)));
@@ -300,15 +317,32 @@
   }
 
   function distanceText(c) {
+    if (c.alongM != null) return c.alongM < 10 ? 'At the start of the walk.' : `About ${c.alongM} metres from the start of the walk.`;
     if (c.direction === 'here') return 'Right at the search point.';
     return `About ${c.distanceM} metres ${c.direction} of the search point.`;
   }
 
+  const MEANING = { installed: 'installed', surveyed: 'surveyed', updated: 'list updated' };
+
+  function cityText(c) {
+    const when = c.at ? `, ${MEANING[c.atMeaning] || 'updated'} ${monthYear(c.at)}` : '';
+    return `${c.name} open data${when}`;
+  }
+
+  function communityText(f) {
+    return `${plural(f.count || 1, 'community report')}, last ${ago(f.lastAt)}`;
+  }
+
   function sourceText(f) {
-    if (f.source === 'osm') return 'OpenStreetMap';
-    const n = f.count || 1;
-    const rep = `${plural(n, 'community report')}, last ${ago(f.lastAt)}`;
-    return f.source === 'both' ? `OpenStreetMap and ${rep}` : rep;
+    const sources = f.sources || (f.source === 'both' ? ['osm', 'community'] : [f.source]);
+    return sources.map((s) => (s === 'osm' ? 'OpenStreetMap' : s === 'city' ? cityText(f.city) : communityText(f)))
+      .join(' and ');
+  }
+
+  function whoSays(o) {
+    if (o.source === 'osm') return 'OpenStreetMap';
+    if (o.source === 'city') return cityText(o);
+    return `The community (${communityText(o)})`;
   }
 
   function valueLabel(def, value) {
@@ -319,10 +353,16 @@
   function describeField(def, f) {
     if (f.value == null) return h('dd', {}, 'Unknown. Nobody has recorded this yet.');
     const dd = h('dd', {}, `${valueLabel(def, f.value)} (${sourceText(f)})`);
+    if (f.city && f.city.detail) dd.append(h('div', {}, f.city.detail));
+    if (f.city && f.city.wide) dd.append(h('div', {}, 'The city records this for the intersection as a whole, not for each crossing.'));
     if (f.conflict && f.other) {
-      const who = f.other.source === 'osm' ? 'OpenStreetMap' : 'The community';
-      dd.append(h('div', { class: 'conflict' },
-        `Disagreement: ${who} says ${valueLabel(def, f.other.value)}. The newer information is shown.`));
+      const rule = f.other.source === 'city' && f.other.wide && f.sources.includes('osm')
+        ? 'OpenStreetMap describes this crossing in particular, so its answer is shown.'
+        : 'The newer information is shown.';
+      for (const o of f.others || [f.other]) {
+        dd.append(h('div', { class: 'conflict' }, `Disagreement: ${whoSays(o)} says ${valueLabel(def, o.value)}.${o.detail ? ` ${o.detail}` : ''}`));
+      }
+      dd.lastChild.append(` ${rule}`);
     }
     return dd;
   }
@@ -343,6 +383,8 @@
     }
     if (c.osmUrl) {
       article.append(h('p', {}, h('a', { href: c.osmUrl, rel: 'noopener' }, `View ${c.label} crossing on OpenStreetMap`)));
+    } else if (c.citySource) {
+      article.append(h('p', {}, 'This location comes from city open data and is not mapped as a crossing on OpenStreetMap. Its position may be the middle of the intersection.'));
     }
 
     const details = h('details', {},
@@ -495,6 +537,32 @@
     }
   }
 
+  // ---------- about: city data sources ----------
+
+  let sourcesLoaded = false;
+  async function loadSources() {
+    if (sourcesLoaded) return;
+    const box = $('#city-sources');
+    try {
+      const { sources } = await api('api/sources');
+      sourcesLoaded = true;
+      const on = sources.filter((s) => s.enabled && s.rows > 0);
+      const off = sources.filter((s) => !(s.enabled && s.rows > 0));
+      box.replaceChildren(
+        on.length
+          ? h('ul', {}, on.map((s) => h('li', {},
+            `${s.name}: ${s.covers}. ${s.rows.toLocaleString('en')} locations` +
+            `${s.dataDate ? `, city list updated ${monthYear(s.dataDate)}` : ''}. ${s.credit}. Licence: `,
+            h('a', { href: s.licence.url, rel: 'noopener' }, s.licence.name), '. ',
+            h('a', { href: s.page, rel: 'noopener' }, `${s.name} dataset page`), '.')))
+          : h('p', {}, 'No city data has been loaded on this server yet.'),
+        off.length ? h('p', {}, `Known but not in use here: ${off.map((s) => `${s.name} (${s.covers})${s.off ? `, because ${s.off.charAt(0).toLowerCase()}${s.off.slice(1).replace(/\.$/, '')}` : ''}`).join('; ')}.`) : '',
+      );
+    } catch (err) {
+      box.replaceChildren(h('p', {}, `Could not load the list of city data sources: ${err.message}`));
+    }
+  }
+
   // ---------- export ----------
 
   function buildText() {
@@ -503,18 +571,22 @@
     lines.push(`Crossing Guide: crossings near ${state.center.name}`);
     lines.push(`Search distance ${state.radius} metres. Saved ${date}.`);
     lines.push('Data: OpenStreetMap contributors and community reports.');
+    for (const cr of state.credits || []) lines.push(`City data: ${cr.credit}. Licence: ${cr.licence.name}.`);
     lines.push('May be incomplete or out of date. Unknown means nobody has recorded it.');
     lines.push('');
     const asciiValue = (def, f) => {
       if (f.value == null) return 'unknown';
       const short = { yes: 'yes', no: 'no', locate: 'locator sound only', walk: 'walk sound only', incorrect: 'present, may be laid incorrectly', lowered: 'ramp or lowered curb', flush: 'flush with road', rolled: 'rolled curb', raised: 'no, full-height curb' };
-      const src = f.source === 'osm' ? 'OSM' : f.source === 'both' ? 'OSM + community' : `community, ${f.count || 1}`;
-      return `${short[f.value] || f.value} (${src})`;
+      const sources = f.sources || (f.source === 'both' ? ['osm', 'community'] : [f.source]);
+      const src = sources.map((s) => (s === 'osm' ? 'OSM' : s === 'city'
+        ? `${f.city.name}${f.city.at ? ` ${new Date(f.city.at).getUTCFullYear()}` : ''}` : `community, ${f.count || 1}`)).join(' + ');
+      const other = f.conflict && f.other ? `; ${f.other.source === 'osm' ? 'OSM' : f.other.source === 'city' ? f.other.name : 'community'} says ${short[f.other.value] || f.other.value}` : '';
+      return `${short[f.value] || f.value} (${src}${other})`;
     };
     const items = visibleCrossings();
     items.forEach((c, i) => {
       lines.push(`${i + 1}. ${c.label} - ${c.kindLabel}`);
-      lines.push(`   ${c.direction === 'here' ? 'At the search point' : `${c.distanceM} m ${c.direction}`}`);
+      lines.push(`   ${c.alongM != null ? `${c.alongM} m from the start of the walk` : c.direction === 'here' ? 'At the search point' : `${c.distanceM} m ${c.direction}`}`);
       lines.push(`   Audible signal: ${asciiValue(FIELDS[0], c.fields.audible)}`);
       lines.push(`   Push button: ${asciiValue(FIELDS[1], c.fields.button)}`);
       lines.push(`   Tactile paving: ${asciiValue(FIELDS[2], c.fields.tactile)}`);
@@ -713,8 +785,65 @@
     }
   });
 
+  // ---------- walking route ----------
+
+  async function refreshRoute(focusKey) {
+    try {
+      const { from, to } = state.route;
+      const data = await api(`api/route?fromLat=${from.lat}&fromLon=${from.lon}&toLat=${to.lat}&toLon=${to.lon}`);
+      state.route = data.route;
+      state.crossings = data.crossings;
+      state.summary = data.summary;
+      renderResults({ focus: false });
+      focusCrossing(focusKey);
+    } catch (err) {
+      status(err.message, true);
+    }
+  }
+
+  async function resolvePlace(text, emptyMeansHere) {
+    const q = text.trim();
+    if (!q) {
+      if (!emptyMeansHere) throw new Error('Enter where the walk ends.');
+      const pos = await getPosition();
+      return { lat: pos.lat, lon: pos.lon, name: 'your location' };
+    }
+    const { results } = await api(`api/geocode?q=${encodeURIComponent(q)}`);
+    if (!results.length) throw new Error(`No place found for ${q}. Try adding the city.`);
+    return { lat: results[0].lat, lon: results[0].lon, name: shortName(results[0].name) };
+  }
+
+  $('#route-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const submit = $('#route-form button[type="submit"]');
+    submit.disabled = true;
+    try {
+      status('Finding the walking route...');
+      const from = await resolvePlace($('#route-from').value, true);
+      const to = await resolvePlace($('#route-to').value, false);
+      const data = await api(`api/route?fromLat=${from.lat}&fromLon=${from.lon}&toLat=${to.lat}&toLon=${to.lon}`);
+      state.route = data.route;
+      state.center = { lat: from.lat, lon: from.lon, name: `from ${from.name} to ${to.name}` };
+      state.crossings = data.crossings;
+      state.summary = data.summary;
+      state.stale = data.source && data.source.stale ? data.source.fetchedAt : null;
+      state.credits = data.cityCredits || [];
+      state.savedAt = Date.now();
+      ls.set('cg.last', JSON.stringify({
+        center: state.center, radius: state.radius, crossings: data.crossings, summary: data.summary,
+        savedAt: state.savedAt, credits: state.credits, route: data.route,
+      }));
+      renderResults({ focus: true });
+      status(summaryText());
+    } catch (err) {
+      status(err.message, true);
+    } finally {
+      submit.disabled = false;
+    }
+  });
+
   $('#radius').addEventListener('change', () => {
-    if (state.center) loadCrossings(state.center);
+    if (state.center && !state.route) loadCrossings(state.center);
   });
   $('#filter').addEventListener('change', () => {
     if (!state.center) return;
