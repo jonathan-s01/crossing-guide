@@ -2,10 +2,12 @@
 // Every download is faked, so these tests never touch the real city portals.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
 
 import { createApp } from '../server/app.js';
 import { Store } from '../server/db.js';
 import { mergeField } from '../server/crossings.js';
+import { fetchCrossings } from '../server/osm.js';
 import { parseCsv, tidy, dateOf } from '../server/city/fetch.js';
 import { SOURCE_BY_ID, enabledSourceIds, madridName } from '../server/city/sources.js';
 import { cleanFeatures, importSources } from '../server/city/import.js';
@@ -357,4 +359,63 @@ test('API: /api/sources lists every source with licence and status', async () =>
   assert.equal(sea.enabled, false);
   assert.match(sea.off, /licence/);
   assert.ok(r.json.sources.every((s) => s.licence.name && s.licence.url && s.page));
+});
+
+// ---------- map servers: regional copies and outages ----------
+
+async function withServers(handlers, fn) {
+  const servers = await Promise.all(handlers.map((h) => new Promise((resolve) => {
+    const srv = http.createServer((req, res) => { srv.hits += 1; req.resume(); req.on('end', () => h(res)); });
+    srv.hits = 0;
+    srv.listen(0, '127.0.0.1', () => resolve(srv));
+  })));
+  try {
+    return await fn(servers.map((s) => `http://127.0.0.1:${s.address().port}/`), servers);
+  } finally {
+    for (const s of servers) { s.closeAllConnections?.(); s.close(); }
+  }
+}
+const answer = (elements) => (res) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ elements })); };
+const fail = (res) => { res.writeHead(504); res.end(); };
+const one = answer([{ type: 'node', id: 7, lat: 40.758, lon: -73.9855, tags: { highway: 'crossing' } }]);
+const query = (urls) => fetchCrossings({ urls, lat: 40.758, lon: -73.9855, radius: 100, userAgent: 't', retryDelayMs: 0 });
+
+test('map lookup: an empty answer from a regional server moves on to the next one', async () => {
+  await withServers([answer([]), one], async (urls) => assert.equal((await query(urls)).length, 1));
+  // Two servers agree that nothing is there: believed, and the third is not bothered.
+  await withServers([answer([]), answer([]), one], async (urls, s) => {
+    assert.deepEqual(await query(urls), []);
+    assert.equal(s[2].hits, 0);
+  });
+  // Empty from one and errors from the rest is not an answer.
+  await withServers([answer([]), fail], async (urls, s) => {
+    await assert.rejects(query(urls), /504/);
+    assert.equal(s[0].hits, 1, 'the empty server is not asked twice');
+  });
+});
+
+test('API: when the map is unreachable, city data is still shown and marked as partial', async () => {
+  await withServers([answer([]), fail], async (urls) => {
+    const down = createApp({
+      port: 0, host: '127.0.0.1', dataDir: null, restrictAccess: false, overpassUrls: urls,
+      nominatimUrl: `${mock.base}/nominatim`, overpassCacheMs: 3600_000, userAgent: 't', geocodeIntervalMs: 0,
+      overpassRetryDelayMs: 0, adminToken: '', citySources: ['nyc-aps'], cityAutoUpdate: false,
+    });
+    down.store.replaceCityFeatures('nyc-aps', cleanFeatures([
+      { extId: 'x', lat: 40.758, lon: -73.9855, type: 'signal', scope: 'intersection', audible: 'yes', label: 'A and B' },
+    ]), Date.UTC(2026, 10, 1));
+    await new Promise((r) => down.server.listen(0, '127.0.0.1', r));
+    const search = (lat, lon) => fetch(`http://127.0.0.1:${down.server.address().port}/api/crossings?lat=${lat}&lon=${lon}&radius=400`);
+    try {
+      const r = await search(40.758, -73.9855);
+      assert.equal(r.status, 200);
+      const j = await r.json();
+      assert.deepEqual(j.crossings.map((c) => c.key), ['city:nyc-aps:x']);
+      assert.equal(j.source.mapMissing, true);
+      // Nothing known at all there: an error, never "no crossings".
+      assert.equal((await search(10, 10)).status, 502);
+    } finally {
+      await down.close();
+    }
+  });
 });

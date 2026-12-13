@@ -121,12 +121,17 @@ export function labelFor(streets) {
 }
 
 // Query Overpass, trying each mirror in turn.
+// A server may hold only one region (such as a private copy of Alberta), and answers "nothing here"
+// for anywhere else. So an empty answer counts only when a second server agrees, or when it is
+// the only server there is.
 export async function fetchCrossings({ urls, lat, lon, radius, around = null, userAgent, timeoutMs = 30_000, retryDelayMs = 3000, rounds = 2 }) {
   const body = new URLSearchParams({ data: around ? buildQueryAround(around) : buildQuery(lat, lon, radius) });
   let lastError;
+  const empty = new Set();
   for (let round = 0; round < rounds; round += 1) {
     if (round > 0) await new Promise((r) => setTimeout(r, retryDelayMs));
     for (const url of urls) {
+      if (empty.has(url)) continue;
       try {
         const res = await fetch(url, {
           method: 'POST',
@@ -145,7 +150,10 @@ export async function fetchCrossings({ urls, lat, lon, radius, around = null, us
         if (data.remark && /error|timed out|out of memory/i.test(data.remark) && !data.elements?.length) {
           throw new Error(`Overpass remark: ${data.remark}`);
         }
-        return parseOverpass(data);
+        const items = parseOverpass(data);
+        if (items.length) return items;
+        empty.add(url);
+        if (empty.size >= Math.min(2, new Set(urls).size)) return [];
       } catch (err) {
         lastError = err;
       }

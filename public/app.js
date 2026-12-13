@@ -228,11 +228,12 @@
       state.summary = data.summary;
       state.radius = data.radius;
       state.stale = data.source && data.source.stale ? data.source.fetchedAt : null;
+      state.mapMissing = !!(data.source && data.source.mapMissing);
       state.credits = data.cityCredits || [];
       state.savedAt = Date.now();
       ls.set('cg.last', JSON.stringify({
         center, radius: data.radius, crossings: data.crossings, summary: data.summary, savedAt: state.savedAt,
-        credits: state.credits, route: null,
+        credits: state.credits, mapMissing: state.mapMissing, route: null,
       }));
       renderResults({ focus: !focusKey });
       if (!quiet) status(summaryText());
@@ -242,6 +243,8 @@
       status(err.message, true);
     }
   }
+
+  const MAP_MISSING = 'OpenStreetMap could not be reached, so this list has only city data and community reports. Other crossings nearby are missing. Search again later for the full list.';
 
   function summaryText() {
     const s = state.summary;
@@ -256,7 +259,8 @@
     const bits = [`${s.audibleYes} with an audible signal recorded`];
     if (s.audiblePartial) bits.push(`${s.audiblePartial} with a partial sound signal`);
     bits.push(`${s.audibleNo} without`, `${s.audibleUnknown} unknown`);
-    return `${plural(s.total, 'crossing')} within ${state.radius} metres of ${state.center.name}. ${bits.join(', ')}.`;
+    return `${plural(s.total, 'crossing')} within ${state.radius} metres of ${state.center.name}. ${bits.join(', ')}.` +
+      (state.mapMissing ? ` ${MAP_MISSING}` : '');
   }
 
   function restoreLast(offline = false) {
@@ -270,6 +274,7 @@
     state.route = saved.route || null;
     state.savedAt = saved.savedAt;
     state.credits = saved.credits || [];
+    state.mapMissing = !!saved.mapMissing;
     renderResults({ focus: offline });
     const prefix = offline ? 'You are offline. ' : '';
     status(`${prefix}Showing your last search from ${ago(saved.savedAt)}. ${summaryText()}`, offline);
@@ -302,7 +307,8 @@
     $('#results-note').textContent = (state.route
       ? `In walking order from the start. The walk is about ${state.route.distanceM} metres, roughly ${plural(state.route.durationMin, 'minute')}. These crossings are on or next to the route, and the route may not use every one. Information may be incomplete or out of date.`
       : `Nearest first, within ${state.radius} metres. Information may be incomplete or out of date.`) +
-      (state.stale ? ` The map data service is busy, so the OpenStreetMap part of this list is from ${ago(state.stale)}.` : '');
+      (state.stale ? ` The map data service is busy, so the OpenStreetMap part of this list is from ${ago(state.stale)}.` : '') +
+      (state.mapMissing ? ` ${MAP_MISSING}` : '');
 
     items.forEach((c, i) => list.append(renderCrossing(c, i)));
     if (!items.length) {
@@ -572,6 +578,7 @@
     lines.push(`Search distance ${state.radius} metres. Saved ${date}.`);
     lines.push('Data: OpenStreetMap contributors and community reports.');
     for (const cr of state.credits || []) lines.push(`City data: ${cr.credit}. Licence: ${cr.licence.name}.`);
+    if (state.mapMissing) lines.push(MAP_MISSING);
     lines.push('May be incomplete or out of date. Unknown means nobody has recorded it.');
     lines.push('');
     const asciiValue = (def, f) => {
@@ -827,11 +834,12 @@
       state.crossings = data.crossings;
       state.summary = data.summary;
       state.stale = data.source && data.source.stale ? data.source.fetchedAt : null;
+      state.mapMissing = !!(data.source && data.source.mapMissing);
       state.credits = data.cityCredits || [];
       state.savedAt = Date.now();
       ls.set('cg.last', JSON.stringify({
         center: state.center, radius: state.radius, crossings: data.crossings, summary: data.summary,
-        savedAt: state.savedAt, credits: state.credits, route: data.route,
+        savedAt: state.savedAt, credits: state.credits, mapMissing: state.mapMissing, route: data.route,
       }));
       renderResults({ focus: true });
       status(summaryText());

@@ -106,6 +106,7 @@ The server downloads city datasets by itself and keeps them up to date: about a 
 How it is used:
 
 - A city point that stands for a whole intersection describes every signal-controlled crossing within 40 metres. A point per device (Madrid, Paris, DC) describes the nearest crossing within 20 metres. Curb ramps within 20 metres of a crossing are combined, and the worst one is shown ("2 curb ramps recorded near this crossing, and 1 corner recorded without one").
+- If OpenStreetMap cannot be reached, the search still shows city data and community reports, and says that the rest is missing.
 - A city signal with no mapped crossing nearby is listed as its own crossing, and people can report on it.
 - The newest source wins, except that an intersection-wide city record never overrides what OpenStreetMap says about one particular crossing. Disagreements are always stated.
 - Not being on a city list is never "no". Only Calgary (audible signal and push button), San Francisco and DC (missing curb ramps) say "no" outright, and only those are shown as "no".

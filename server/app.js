@@ -177,7 +177,8 @@ export function createApp(config) {
       console.error('Overpass error:', err.message);
       // Better an older answer than none: the map changes slowly.
       const old = store.cacheGet(key, Infinity);
-      if (old) return { items: old.body, fetchedAt: old.fetchedAt, cached: true, stale: true };
+      // An old empty answer says too little to stand in for a failed lookup.
+      if (old?.body.length) return { items: old.body, fetchedAt: old.fetchedAt, cached: true, stale: true };
       throw new HttpError(502, 'The map data service is busy or unreachable. Please try again in a moment.');
     }
   }
@@ -211,7 +212,12 @@ export function createApp(config) {
       const radiusRaw = url.searchParams.get('radius') ?? 400;
       const radius = Math.round(parseCoord(radiusRaw, 100, 1000, 'radius') / 50) * 50;
 
-      const { items, fetchedAt, cached, stale } = await getItems(lat, lon, radius);
+      // Without the map, city data and reports are still worth showing, as long as we say so.
+      let mapError = null;
+      const { items, fetchedAt, cached, stale } = await getItems(lat, lon, radius).catch((err) => {
+        mapError = err;
+        return { items: [], fetchedAt: null, cached: false };
+      });
 
       const dLat = (radius / 111_000) * 1.2;
       const dLon = dLat / Math.max(0.2, Math.cos((lat * Math.PI) / 180));
@@ -227,10 +233,11 @@ export function createApp(config) {
         .filter((i) => distanceM(lat, lon, i.lat, i.lon) <= radius)
         .map((i) => buildCrossing(i, community, center, city.facts))
         .sort((a, b) => a.distanceM - b.distanceM);
+      if (mapError && !crossings.length) throw mapError;
 
       return sendJson(res, 200, {
         center, radius, crossings, summary: summarize(crossings),
-        source: { fetchedAt, cached, stale: !!stale },
+        source: { fetchedAt, cached, stale: !!stale, mapMissing: !!mapError },
         cityCredits: creditsFor(crossings, city.facts),
       });
     }

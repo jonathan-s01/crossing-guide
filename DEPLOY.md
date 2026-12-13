@@ -46,7 +46,7 @@ The public Overpass servers are often busy, so the server runs its own copy for 
 - First start imports Alberta from Geofabrik (about 350 MB download, 20 to 40 minutes), then updates hourly.
 - The import URL in the compose file names a dated file (alberta-YYMMDD.osm.pbf) because the "latest" link is a redirect the image cannot follow. Only used on first import.
 - To start over: `docker compose rm -sf overpass`, remove the `overpass-data` volume, start again.
-- Searches outside Alberta fall back to the public servers.
+- Searches outside Alberta fall back to the public servers: the local copy answers "nothing here", and an empty answer only counts once a second server agrees.
 
 ## Walking router (OSRM, Alberta) on the Quick Tool Box server
 
