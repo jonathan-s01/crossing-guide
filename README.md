@@ -141,3 +141,7 @@ Hidden reports and blocked users no longer count in results, points or the leade
 7. **Native app.** If the web app proves useful, a native iPhone app could add background location and better VoiceOver integration.
 
 Map data is from OpenStreetMap contributors (openstreetmap.org/copyright). City data credits are in the table above and on the app's About page.
+
+## License
+
+GNU General Public License, version 3 or later. See [LICENSE](LICENSE). Map and city data keep their own licences, listed above.
