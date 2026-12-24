@@ -16,7 +16,7 @@ Set up the project documentation.
 - Keep testing with the Quick Tool Box version.
 
 ## Open questions
-- Should this folder's newer version be copied to the Quick Tool Box copy, and when?
+- When should the server be updated from the Quick Tool Box copy (copied over on the Mac 2026-12-23)?
 - Does the server's Quick Tool Box compose file have the `overpass` and `osrm` services that DEPLOY.md describes?
 
 ## Files touched
