@@ -53,7 +53,7 @@ On Jonathan's server this runs as a service named `crossing-guide` in the Quick 
 
 - Turn it on: add `crossings` to `COMPOSE_PROFILES` in `.env`, set `CONTACT_EMAIL`, then `docker compose up -d --build crossing-guide`.
 - Turn it off: remove `crossings` from `COMPOSE_PROFILES` (or `docker compose stop crossing-guide`). Its data stays in the `crossing-guide-data` Docker volume.
-- Bus times shows a "Crossing Guide" link. It is one marked block in `bus-times/public/index.html` and one in `bus-times/public/app.js`; delete both blocks to remove it.
+- Bus times shows a "Crossing Guide" link. It goes to `/crossings/`, which `bus-times/server.js` passes to this app. The link code is in marked blocks in `bus-times/public/index.html` and `bus-times/public/app.js`; delete the blocks to remove it.
 - To separate it later: move the `crossing-guide/` folder out. It has its own `docker-compose.yml`, `Dockerfile` and README, and shares no code with the other apps.
 
 Settings that apply: `RESTRICT_ACCESS=0` turns the network check off (not recommended), `ALLOWED_NETWORKS` changes who may connect. The health check is always open so Docker can see the app is running.
@@ -132,10 +132,10 @@ Hidden reports and blocked users no longer count in results, points or the leade
 
 ## Known limits and sensible next steps
 
-1. **Routes.** It searches around one place. It does not yet take a bus route or a walking route and list every crossing along it. Next step: pick two places, get a walking route from a routing service (Valhalla or OpenRouteService, both have free tiers or can be self-hosted), then query crossings along the line. Bus routes could use the city's GTFS transit data.
+1. **Bus routes.** Walking routes work, but it does not yet take a bus route and list the crossings along it. The city's GTFS transit data could be used.
 2. **Write back to OpenStreetMap.** Community reports stay in this app's database. Letting people send confirmed reports to OpenStreetMap (via OSM login) would improve the map for everyone, including other apps.
 3. **More city datasets.** Nine cities are in (see above). Not imported: Toronto and Bern (licence not stated), Halifax (a field in a larger table, not yet looked at), and lists published only as PDF, Word or web pages (Regina, Saskatoon, San Francisco audible signals, Tokyo, Saitama). Edmonton publishes no such data, so OpenStreetMap and community reports remain the only sources there.
-4. **Trust and moderation.** There is no moderation yet. Reports are plain text only and rate limited. If this gets real users you will want a way to hide a bad report or ban a name.
+4. **Trust and moderation.** Moderation is by hand with curl (see "Moderation"). Reports are plain text only and rate limited.
 5. **Account recovery.** The recovery code is the only way back into an account. Fine for testing, too fragile for a public launch.
 6. **Public Overpass and Nominatim are for light use.** In testing from the home server, 5 of 6 large searches failed because the public Overpass servers were busy. The app retries, tries three mirrors and falls back to an older cached answer, but self-hosting Overpass is the real fix. For wider use, run your own or use a paid provider.
 7. **Native app.** If the web app proves useful, a native iPhone app could add background location and better VoiceOver integration.

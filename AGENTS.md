@@ -1,33 +1,42 @@
 # Agent guide
 
-Read this first if you are an AI coding session (or a new human) working in this repository. Keep it short and current; update it when something here stops being true.
-
 ## What this is
-
-Crossing Guide (placeholder name): an installable web app that tells you what is known about pedestrian crossings near a place (audible signals, push buttons, tactile paving, vibrating buttons, curb cuts). It combines OpenStreetMap (Overpass, Nominatim), city open data and community reports. Plain Node.js, no framework, no build step.
-
-## Who it is for
-
-Blind and low-vision pedestrians, and the owner, Jonathan, who uses a screen reader. Accessibility comes first in every change.
+Crossing Guide (placeholder name): an installable web app showing what is known about pedestrian crossings near a place or along a walk. Data comes from OpenStreetMap, city open data and community reports. Early test version. Plain Node.js, no dependencies, no build step.
+For blind and low-vision pedestrians, and the owner, Jonathan, who uses a screen reader.
 
 ## Layout
-
-- `server/`: `index.js` (entry), `app.js` (routes), `osm.js`, `geocode.js`, `crossings.js`, `route.js`, `reports.js`, `access.js`, `db.js`, `util.js`, and `city/` (city open-data importers, plus `cli.js`).
-- `public/`: the front end (`index.html`, `app.js`, `style.css`, `sw.js`, `manifest.webmanifest`, `icons/`). Plain JavaScript.
-- `test/`: `api.test.js`, `city.test.js`, and `mock-upstream.js` (fake Overpass/Nominatim; tests never hit the real services).
-- `README.md` (behaviour, city sources, moderation, limits), `DEPLOY.md`, `RESEARCH.txt`, `Dockerfile`, `docker-compose.yml`, `.env.example`.
-- A copy of this app also lives in `../quick-tool-box/crossing-guide`. Check whether a change needs to be made there too.
+- `server/`: entry `index.js`, routes `app.js`, city importers `city/`.
+- `public/`: front end, plain JavaScript.
+- `test/`: tests, with a fake Overpass and Nominatim in `mock-upstream.js`.
 
 ## Commands
-
-- Run: `npm start` (Node 22.13 or later; settings from environment, see `.env.example`).
-- Test: `npm test` (`node --test test/*.test.js`).
-- Import a city's data: `npm run import-city`.
+- Run: `npm start` (Node 22.13 or later; see `.env.example`).
+- Test: `npm test`
+- Import city data: `npm run import-city` (`npm run import-city -- --list` shows status).
 
 ## Rules
-
-- "Unknown" is shown when nobody has recorded a fact. It never means "no". Keep that everywhere.
-- When sources disagree, show the newer one and state the disagreement.
-- Be polite to Overpass and Nominatim: keep caching, identify the app with the contact email setting, never hammer them. Do not add tests that call live services.
-- Real-device features (location, Home Screen install, HTTPS) need manual checks; say so rather than claiming they work.
+- Accessibility comes first in every change.
+- "Unknown" never means "no".
+- Never say a crossing is safe or tell anyone when to cross.
+- When sources disagree, say so and show the newer one. A whole-intersection city record never overrides OpenStreetMap on one crossing.
+- Keep caching and rate limits for Overpass and Nominatim, and send the contact email. Tests never call live services.
+- Do not log requests or locations.
+- No new dependencies without a reason.
+- Location, Home Screen install and HTTPS need checks on a real device. Say so.
 - Do not commit `.env`, `data/` or the admin token.
+- Update `README.md` when behaviour changes. New behaviour gets a test.
+- The copy in `../quick-tool-box/crossing-guide` is the one Jonathan tests, and it is still in use. After a change, say whether that copy has it, and ask before copying it over. See `DEPLOY.md`.
+
+## Docs
+- Full spec: docs/spec.md. Behaviour: README.md. Deploy: DEPLOY.md. Data research: RESEARCH.txt.
+- Decisions: docs/decisions.md
+- Current work: docs/handoff.md
+- Plans: docs/plans/
+
+## Working rules
+- Before any medium or large change, write a plan to `docs/plans/<short-name>.md` and wait for approval.
+- When a design decision is settled, add a dated entry to `docs/decisions.md` with the reason.
+- At the end of a session, or when asked for a handoff, overwrite `docs/handoff.md` with: current goal, what is done, what is in progress, next steps, open questions, and files touched.
+- After a change, run the relevant tests or build, and report the result before saying the work is done.
+- Never invent facts about this project. If something is unknown, ask.
+- Never put account, credential, token, or personal-workflow rules in this file or any project file.
