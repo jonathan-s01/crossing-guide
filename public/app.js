@@ -31,7 +31,7 @@
     const s = Math.max(0, (Date.now() - ms) / 1000);
     if (s < 90) return 'just now';
     if (s < 3600) return `${Math.round(s / 60)} minutes ago`;
-    if (s < 86400) return `${Math.round(s / 3600)} hours ago`;
+    if (s < 86400) return `${plural(Math.round(s / 3600), 'hour')} ago`;
     const d = Math.round(s / 86400);
     return d === 1 ? 'yesterday' : `${d} days ago`;
   }
@@ -174,16 +174,27 @@
   }
   window.addEventListener('hashchange', route);
 
+  // Following the link would change the address to #main, which route() takes as the search page.
+  $('.skip').addEventListener('click', (e) => {
+    e.preventDefault();
+    $('#main').focus();
+  });
+
   // ---------- search ----------
 
   function shortName(full) {
     return String(full).split(',').slice(0, 2).join(',').trim();
   }
 
+  // Only the latest search may change the page: a slow answer to an earlier one must not replace it.
+  let searchId = 0;
+
   async function searchByText(q) {
+    const id = ++searchId;
     status(`Searching for ${q}...`);
     try {
       const { results } = await api(`api/geocode?q=${encodeURIComponent(q)}`);
+      if (id !== searchId) return;
       if (!results.length) {
         status(`No place found for ${q}. Try adding the city, for example "${q}, Edmonton".`, true);
         return;
@@ -192,6 +203,7 @@
       const first = results[0];
       await loadCrossings({ lat: first.lat, lon: first.lon, name: shortName(first.name) });
     } catch (err) {
+      if (id !== searchId) return;
       if (err.offline && restoreLast(true)) return;
       status(err.message, true);
     }
@@ -216,12 +228,23 @@
     box.open = false;
   }
 
-  async function loadCrossings(center, { quiet = false, focusKey = null } = {}) {
+  // Keep the current results for the next visit or for when there is no connection.
+  function saveLast() {
+    ls.set('cg.last', JSON.stringify({
+      center: state.center, radius: state.radius, crossings: state.crossings, summary: state.summary,
+      savedAt: state.savedAt, credits: state.credits, mapMissing: state.mapMissing, stale: state.stale, route: state.route,
+    }));
+  }
+
+  // quiet is used after a report, when the thank-you message must stay.
+  async function loadCrossings(center, { quiet = false, focusKey = null, focus = true } = {}) {
     if (state.route && focusKey) return refreshRoute(focusKey);
-    const radius = Number($('#radius').value) || 400;
+    const id = ++searchId;
+    const radius = (focusKey && state.radius) || Number($('#radius').value) || 400;
     if (!quiet) status(`Looking up crossings near ${center.name}...`);
     try {
       const data = await api(`api/crossings?lat=${center.lat}&lon=${center.lon}&radius=${radius}`);
+      if (id !== searchId) return;
       state.route = null;
       state.center = center;
       state.crossings = data.crossings;
@@ -231,35 +254,42 @@
       state.mapMissing = !!(data.source && data.source.mapMissing);
       state.credits = data.cityCredits || [];
       state.savedAt = Date.now();
-      ls.set('cg.last', JSON.stringify({
-        center, radius: data.radius, crossings: data.crossings, summary: data.summary, savedAt: state.savedAt,
-        credits: state.credits, mapMissing: state.mapMissing, route: null,
-      }));
-      renderResults({ focus: !focusKey });
+      saveLast();
+      renderResults({ focus: focus && !focusKey });
       if (!quiet) status(summaryText());
       if (focusKey) focusCrossing(focusKey);
     } catch (err) {
+      if (id !== searchId) return;
+      if (quiet) {
+        status(notRefreshed(err), true);
+        return;
+      }
       if (err.offline && restoreLast(true)) return;
       status(err.message, true);
     }
   }
 
+  const notRefreshed = (err) => `Thank you. Your report was saved, but the list could not be updated. ${err.message}`;
+
   const MAP_MISSING = 'OpenStreetMap could not be reached, so this list has only city data and community reports. Other crossings nearby are missing. Search again later for the full list.';
+
+  function countsText(s) {
+    const bits = [`${s.audibleYes} with an audible signal recorded`];
+    if (s.audiblePartial) bits.push(`${s.audiblePartial} with a partial sound signal`);
+    bits.push(`${s.audibleNo} without`, `${s.audibleUnknown} unknown`);
+    return bits.join(', ');
+  }
 
   function summaryText() {
     const s = state.summary;
     if (state.route) {
       if (!s || s.total === 0) return `No crossings found on or next to the walking route ${state.center.name}.`;
-      const b = [`${s.audibleYes} with an audible signal recorded`, `${s.audibleNo} without`, `${s.audibleUnknown} unknown`];
-      return `${plural(s.total, 'crossing')} on or next to the walking route ${state.center.name}, about ${state.route.distanceM} metres. ${b.join(', ')}.`;
+      return `${plural(s.total, 'crossing')} on or next to the walking route ${state.center.name}, about ${state.route.distanceM} metres. ${countsText(s)}.`;
     }
     if (!s || s.total === 0) {
       return `No crossings found within ${state.radius} metres of ${state.center.name}. Try a larger search distance.`;
     }
-    const bits = [`${s.audibleYes} with an audible signal recorded`];
-    if (s.audiblePartial) bits.push(`${s.audiblePartial} with a partial sound signal`);
-    bits.push(`${s.audibleNo} without`, `${s.audibleUnknown} unknown`);
-    return `${plural(s.total, 'crossing')} within ${state.radius} metres of ${state.center.name}. ${bits.join(', ')}.` +
+    return `${plural(s.total, 'crossing')} within ${state.radius} metres of ${state.center.name}. ${countsText(s)}.` +
       (state.mapMissing ? ` ${MAP_MISSING}` : '');
   }
 
@@ -267,14 +297,18 @@
     let saved;
     try { saved = JSON.parse(ls.get('cg.last') || 'null'); } catch { saved = null; }
     if (!saved || !Array.isArray(saved.crossings)) return false;
-    state.center = saved.center;
+    searchId += 1;
+    // The user may have moved since this was saved.
+    state.center = { ...saved.center, name: saved.center.name.replace(/\byour location\b/, 'your earlier location') };
     state.crossings = saved.crossings;
     state.summary = saved.summary;
     state.radius = saved.radius;
+    if ([...$('#radius').options].some((o) => o.value === String(saved.radius))) $('#radius').value = String(saved.radius);
     state.route = saved.route || null;
     state.savedAt = saved.savedAt;
     state.credits = saved.credits || [];
     state.mapMissing = !!saved.mapMissing;
+    state.stale = saved.stale || null;
     renderResults({ focus: offline });
     const prefix = offline ? 'You are offline. ' : '';
     status(`${prefix}Showing your last search from ${ago(saved.savedAt)}. ${summaryText()}`, offline);
@@ -301,9 +335,12 @@
     list.replaceChildren();
     const items = visibleCrossings();
 
+    // With a filter on, the count must not sound like the number of crossings there are.
+    const total = plural(state.crossings.length, 'crossing');
+    const count = $('#filter').value === 'all' ? total : `${items.length} of ${total}`;
     $('#results-heading').textContent = state.route
-      ? `${plural(items.length, 'crossing')} on the walk ${state.center.name}`
-      : `${plural(items.length, 'crossing')} near ${state.center.name}`;
+      ? `${count} on the walk ${state.center.name}`
+      : `${count} near ${state.center.name}`;
     $('#results-note').textContent = (state.route
       ? `In walking order from the start. The walk is about ${state.route.distanceM} metres, roughly ${plural(state.route.durationMin, 'minute')}. These crossings are on or next to the route, and the route may not use every one. Information may be incomplete or out of date.`
       : `Nearest first, within ${state.radius} metres. Information may be incomplete or out of date.`) +
@@ -312,14 +349,15 @@
 
     items.forEach((c, i) => list.append(renderCrossing(c, i)));
     if (!items.length) {
-      list.append(h('li', {}, 'No crossings match this filter.'));
+      list.append(h('li', {}, state.crossings.length ? 'No crossings match this filter.' : 'No crossings found.'));
     }
     if (focus) $('#results-heading').focus();
   }
 
   function focusCrossing(key) {
     const el = document.querySelector(`[data-key="${CSS.escape(key)}"]`);
-    if (el) el.focus();
+    // The report may have moved it out of the current filter. Focus must still land somewhere useful.
+    (el || $('#results-heading')).focus();
   }
 
   function distanceText(c) {
@@ -470,16 +508,19 @@
     const submit = h('button', { type: 'submit', class: 'primary' }, 'Submit report');
     form.append(errorEl, h('div', { class: 'row' }, submit));
 
+    // Disabling the button would drop keyboard focus, so repeated presses are ignored instead.
+    let busy = false;
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
+      if (busy) return;
+      busy = true;
       errorEl.textContent = '';
-      submit.disabled = true;
       try {
         await submitReport(form, crossing);
       } catch (err) {
         errorEl.textContent = err.message;
       } finally {
-        submit.disabled = false;
+        busy = false;
       }
     });
     return form;
@@ -516,6 +557,8 @@
     }
 
     if (!ls.get('cg.token')) {
+      // The form was opened while signed in, so it has no name field.
+      if (!data.has('name')) throw new Error('You are no longer signed in. Sign in or create an account on the My account page, then submit again.');
       const name = String(data.get('name') || '').trim();
       if (!name) throw new Error('Choose a display name for the leaderboard.');
       const reg = await api('api/users', { method: 'POST', body: { name } });
@@ -526,7 +569,10 @@
     try {
       result = await api('api/reports', { method: 'POST', body });
     } catch (err) {
-      if (err.status === 401) ls.del('cg.token');
+      if (err.status === 401) {
+        ls.del('cg.token');
+        throw new Error('This account was not recognised, so the report was not saved. Sign in or create an account on the My account page, then submit again.');
+      }
       throw err;
     }
 
@@ -538,8 +584,11 @@
     if (crossing) {
       await loadCrossings(state.center, { quiet: true, focusKey: crossing.key });
     } else if (pos) {
+      form.reset(); // so the next crossing does not start with this one's answers
       await loadCrossings({ lat: pos.lat, lon: pos.lon, name: 'your location' }, { quiet: true });
-      $('#add-crossing').open = false;
+      const add = $('#add-crossing');
+      if (add.contains(document.activeElement)) $('summary', add).focus(); // closing would hide the focused button
+      add.open = false;
     }
   }
 
@@ -573,9 +622,20 @@
 
   function buildText() {
     const lines = [];
-    const date = new Date().toISOString().slice(0, 10);
-    lines.push(`Crossing Guide: crossings near ${state.center.name}`);
-    lines.push(`Search distance ${state.radius} metres. Saved ${date}.`);
+    // The date of the search, in local time: the list may be an old one restored from the last visit.
+    const d = new Date(state.savedAt || Date.now());
+    const date = [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((n) => String(n).padStart(2, '0')).join('-');
+    const filter = $('#filter');
+    lines.push(state.route
+      ? `Crossing Guide: crossings on or next to the walk ${state.center.name}`
+      : `Crossing Guide: crossings near ${state.center.name}`);
+    lines.push(state.route
+      ? `Walk of about ${state.route.distanceM} metres. Looked up ${date}.`
+      : `Search distance ${state.radius} metres. Looked up ${date}.`);
+    if (filter.value !== 'all') {
+      lines.push(`Only part of the list: ${visibleCrossings().length} of ${plural(state.crossings.length, 'crossing')}, filter "${filter.selectedOptions[0].textContent}".`);
+    }
+    if (state.stale) lines.push(`The OpenStreetMap part was older: from ${ago(state.stale)}.`);
     lines.push('Data: OpenStreetMap contributors and community reports.');
     for (const cr of state.credits || []) lines.push(`City data: ${cr.credit}. Licence: ${cr.licence.name}.`);
     if (state.mapMissing) lines.push(MAP_MISSING);
@@ -587,7 +647,8 @@
       const sources = f.sources || (f.source === 'both' ? ['osm', 'community'] : [f.source]);
       const src = sources.map((s) => (s === 'osm' ? 'OSM' : s === 'city'
         ? `${f.city.name}${f.city.at ? ` ${new Date(f.city.at).getUTCFullYear()}` : ''}` : `community, ${f.count || 1}`)).join(' + ');
-      const other = f.conflict && f.other ? `; ${f.other.source === 'osm' ? 'OSM' : f.other.source === 'city' ? f.other.name : 'community'} says ${short[f.other.value] || f.other.value}` : '';
+      const other = f.conflict && f.other ? (f.others || [f.other]).map((o) =>
+        `; ${o.source === 'osm' ? 'OSM' : o.source === 'city' ? o.name : 'community'} says ${short[o.value] || o.value}`).join('') : '';
       return `${short[f.value] || f.value} (${src}${other})`;
     };
     const items = visibleCrossings();
@@ -631,23 +692,22 @@
 
   // ---------- leaderboard ----------
 
-  async function loadLeaderboard() {
-    const period = $('#period').value;
-    const list = $('#leaders');
+  let leaderboardId = 0;
+  async function loadLeaderboard({ announce = false } = {}) {
+    const id = ++leaderboardId;
+    const select = $('#period');
     try {
-      const { leaders } = await api(`api/leaderboard?period=${period}`);
-      list.replaceChildren();
-      if (!leaders.length) {
-        list.replaceWith(h('ol', { id: 'leaders', class: 'leaders' }, h('li', {}, 'No points yet for this period. Be the first.')));
-      } else {
-        const fresh = h('ol', { id: 'leaders', class: 'leaders' },
-          leaders.map((l) => h('li', {},
-            h('span', {}, `${l.name}: `),
-            h('span', { class: 'pts' }, plural(l.points, 'point')),
-            h('span', {}, `, ${plural(l.reports, 'report')}`))));
-        list.replaceWith(fresh);
-      }
+      const { leaders } = await api(`api/leaderboard?period=${select.value}`);
+      if (id !== leaderboardId) return; // the period was changed again meanwhile
+      $('#leaders').replaceChildren(...(leaders.length
+        ? leaders.map((l) => h('li', {},
+          h('span', {}, `${l.name}: `),
+          h('span', { class: 'pts' }, plural(l.points, 'point')),
+          h('span', {}, `, ${plural(l.reports, 'report')}`)))
+        : [h('li', {}, 'No points yet for this period. Be the first.')]));
+      if (announce) status(`Leaderboard updated: ${select.selectedOptions[0].textContent}.`);
     } catch (err) {
+      if (id !== leaderboardId) return;
       status(err.message, true);
     }
     const mine = $('#my-rank');
@@ -661,9 +721,15 @@
       } catch { /* ignore */ }
     }
   }
-  $('#period').addEventListener('change', loadLeaderboard);
+  $('#period').addEventListener('change', () => loadLeaderboard({ announce: true }));
 
   // ---------- account ----------
+
+  // Rebuilding the page removes the button that was pressed, so put focus on the page heading.
+  function refreshMe() {
+    $('#h-me').focus();
+    renderMe();
+  }
 
   async function renderMe() {
     const body = $('#me-body');
@@ -687,7 +753,7 @@
           const reg = await api('api/users', { method: 'POST', body: { name: $('#new-name').value.trim() } });
           ls.set('cg.token', reg.token);
           status(`Account created. Welcome, ${reg.user.name}.`);
-          renderMe();
+          refreshMe();
         } catch (err) { nameErr.textContent = err.message; }
       });
 
@@ -703,14 +769,20 @@
       restore.addEventListener('submit', async (e) => {
         e.preventDefault();
         codeErr.textContent = '';
-        ls.set('cg.token', $('#code').value.trim());
+        const code = $('#code').value.trim();
+        const unknown = 'That recovery code was not recognised.';
+        if (!/^[\w-]+$/.test(code)) {
+          codeErr.textContent = unknown;
+          return;
+        }
+        ls.set('cg.token', code);
         try {
           const me = await api('api/me');
           status(`Signed in as ${me.name}.`);
-          renderMe();
-        } catch {
+          refreshMe();
+        } catch (err) {
           ls.del('cg.token');
-          codeErr.textContent = 'That recovery code was not recognised.';
+          codeErr.textContent = err.status === 401 ? unknown : err.message;
         }
       });
       body.append(create, restore);
@@ -732,7 +804,7 @@
         try {
           const updated = await api('api/me', { method: 'PATCH', body: { name: $('#rename').value.trim() } });
           status(`Display name changed to ${updated.name}.`);
-          renderMe();
+          refreshMe();
         } catch (err) { renameErr.textContent = err.message; }
       });
 
@@ -743,12 +815,14 @@
           if (confirm('Sign out on this device? Keep your recovery code, or you will lose access to this account.')) {
             ls.del('cg.token');
             status('Signed out on this device.');
-            renderMe();
+            refreshMe();
           }
         },
       }, 'Sign out on this device');
 
-      body.append(
+      if (ls.get('cg.token') !== token) return;
+      // Replace, not append: two overlapping visits to this page would show everything twice.
+      body.replaceChildren(
         h('p', {}, `Signed in as ${me.name}.`),
         h('p', {}, `${plural(me.points, 'point')} from ${plural(me.reports, 'report')}.` +
           (me.rank ? ` Ranked ${me.rank} of all time.` : '')),
@@ -764,7 +838,7 @@
         ls.del('cg.token');
         renderMe();
       } else {
-        body.append(h('p', { class: 'form-error' }, err.message));
+        body.replaceChildren(h('p', { class: 'form-error' }, err.message));
       }
     }
   }
@@ -783,11 +857,15 @@
   });
 
   $('#use-location').addEventListener('click', async () => {
+    const id = ++searchId;
     status('Getting your location...');
     try {
       const pos = await getPosition();
+      if (id !== searchId) return;
+      showMatches([]); // these belonged to an earlier search by name
       await loadCrossings({ lat: pos.lat, lon: pos.lon, name: 'your location' });
     } catch (err) {
+      if (id !== searchId) return;
       status(err.message, true);
     }
   });
@@ -795,16 +873,23 @@
   // ---------- walking route ----------
 
   async function refreshRoute(focusKey) {
+    const id = ++searchId;
     try {
       const { from, to } = state.route;
       const data = await api(`api/route?fromLat=${from.lat}&fromLon=${from.lon}&toLat=${to.lat}&toLon=${to.lon}`);
+      if (id !== searchId) return;
       state.route = data.route;
       state.crossings = data.crossings;
       state.summary = data.summary;
+      state.stale = data.source && data.source.stale ? data.source.fetchedAt : null;
+      state.credits = data.cityCredits || [];
+      state.savedAt = Date.now();
+      saveLast();
       renderResults({ focus: false });
       focusCrossing(focusKey);
     } catch (err) {
-      status(err.message, true);
+      if (id !== searchId) return;
+      status(notRefreshed(err), true);
     }
   }
 
@@ -820,15 +905,19 @@
     return { lat: results[0].lat, lon: results[0].lon, name: shortName(results[0].name) };
   }
 
+  let routeBusy = false; // not a disabled button, which would drop keyboard focus
   $('#route-form').addEventListener('submit', async (e) => {
     e.preventDefault();
-    const submit = $('#route-form button[type="submit"]');
-    submit.disabled = true;
+    if (routeBusy) return;
+    routeBusy = true;
+    const id = ++searchId;
     try {
       status('Finding the walking route...');
       const from = await resolvePlace($('#route-from').value, true);
       const to = await resolvePlace($('#route-to').value, false);
       const data = await api(`api/route?fromLat=${from.lat}&fromLon=${from.lon}&toLat=${to.lat}&toLon=${to.lon}`);
+      if (id !== searchId) return;
+      showMatches([]);
       state.route = data.route;
       state.center = { lat: from.lat, lon: from.lon, name: `from ${from.name} to ${to.name}` };
       state.crossings = data.crossings;
@@ -837,26 +926,24 @@
       state.mapMissing = !!(data.source && data.source.mapMissing);
       state.credits = data.cityCredits || [];
       state.savedAt = Date.now();
-      ls.set('cg.last', JSON.stringify({
-        center: state.center, radius: state.radius, crossings: data.crossings, summary: data.summary,
-        savedAt: state.savedAt, credits: state.credits, mapMissing: state.mapMissing, route: data.route,
-      }));
+      saveLast();
       renderResults({ focus: true });
       status(summaryText());
     } catch (err) {
-      status(err.message, true);
+      if (id === searchId) status(err.message, true);
     } finally {
-      submit.disabled = false;
+      routeBusy = false;
     }
   });
 
   $('#radius').addEventListener('change', () => {
-    if (state.center && !state.route) loadCrossings(state.center);
+    // Focus stays on the menu: arrow keys change it one step at a time in some browsers.
+    if (state.center && !state.route) loadCrossings(state.center, { focus: false });
   });
   $('#filter').addEventListener('change', () => {
     if (!state.center) return;
     renderResults();
-    status(`Showing ${plural(visibleCrossings().length, 'crossing')}.`);
+    status(`Showing ${visibleCrossings().length} of ${plural(state.crossings.length, 'crossing')}.`);
   });
   $('#export-txt').addEventListener('click', downloadText);
   $('#copy-txt').addEventListener('click', copyText);

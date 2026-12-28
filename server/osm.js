@@ -147,7 +147,8 @@ export async function fetchCrossings({ urls, lat, lon, radius, around = null, us
         } catch {
           throw new Error('Overpass sent a non-JSON answer (server error): ' + text.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').slice(0, 160));
         }
-        if (data.remark && /error|timed out|out of memory/i.test(data.remark) && !data.elements?.length) {
+        // Overpass can stop early and still send what it had found. A partial list would look complete, so refuse it.
+        if (data.remark && /error|timed out|out of memory/i.test(data.remark)) {
           throw new Error(`Overpass remark: ${data.remark}`);
         }
         const items = parseOverpass(data);

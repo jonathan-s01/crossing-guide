@@ -1,5 +1,6 @@
 // HTTP server: JSON API plus static files for the web app.
 import http from 'node:http';
+import net from 'node:net';
 import crypto from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
@@ -84,7 +85,7 @@ export function loadConfig(env = process.env) {
 
 export function createApp(config) {
   const store = new Store(config.dataDir);
-  const addressAllowed = config.restrictAccess ? makeAccessCheck(config.allowedNetworks) : () => true;
+  const addressAllowed = makeAccessCheck(config.allowedNetworks);
   const geocoder = new Geocoder({
     url: config.nominatimUrl,
     userAgent: config.userAgent,
@@ -126,12 +127,23 @@ export function createApp(config) {
     return matchCity(items, rows, cityMeta());
   }
 
+  // The visitor's address as the nearest proxy saw it: the last X-Forwarded-For entry. Earlier entries
+  // come from the client and can be made up. Null when the header is missing or malformed.
+  function forwardedIp(req) {
+    const last = String(req.headers['x-forwarded-for'] || '').split(',').pop().trim();
+    return net.isIP(last) ? last : null;
+  }
+
   function clientIp(req) {
-    if (config.trustProxy) {
-      const fwd = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
-      if (fwd) return fwd;
-    }
-    return req.socket.remoteAddress || 'unknown';
+    return (config.trustProxy && forwardedIp(req)) || req.socket.remoteAddress || 'unknown';
+  }
+
+  // With TRUST_PROXY=1 the connection comes from the proxy, so the proxy must be allowed (otherwise anyone
+  // could connect directly with a made-up header) and so must the visitor it reports.
+  function requestAllowed(req) {
+    const peerAllowed = addressAllowed(req.socket.remoteAddress);
+    if (!config.trustProxy) return !config.restrictAccess || peerAllowed;
+    return peerAllowed && (!config.restrictAccess || addressAllowed(forwardedIp(req)));
   }
 
   function requireUser(req) {
@@ -503,7 +515,7 @@ export function createApp(config) {
     try {
       const url = new URL(req.url, 'http://localhost');
       // The container health check must work whatever the allowed list says.
-      if (url.pathname !== '/api/health' && !addressAllowed(req.socket.remoteAddress)) {
+      if (url.pathname !== '/api/health' && !requestAllowed(req)) {
         return sendJson(res, 403, { error: 'Forbidden' });
       }
       if (url.pathname.startsWith('/api/')) await handleApi(req, res, url);

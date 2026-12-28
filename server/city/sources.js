@@ -182,7 +182,7 @@ export const SOURCES = [
         const g = r.geo_point_2d || {};
         return r.numero != null && {
           ...point(g.lon, g.lat), extId: String(r.numero), type: 'signal', scope: 'intersection', audible: 'yes',
-          label: tidy(r.nom).replace(/\s*-\s*/g, ' and '),
+          label: tidy(r.nom).replace(/\s+-\s+/g, ' and '),
           detail: /vocal/i.test(r.sonore || '') ? `Speaking signal (voice message), according to the city. ${FRENCH_REMOTE}` : FRENCH_REMOTE,
           observedAt: dateOf(r.date_maj),
         };

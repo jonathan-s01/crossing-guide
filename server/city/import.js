@@ -14,6 +14,7 @@ const ALLOWED = {
 // Keep only well-formed features; drop anything with a value outside the app's vocabulary.
 export function cleanFeatures(features) {
   const out = [];
+  const latest = Date.now() + DAY;
   for (const f of features) {
     if (!f || !TYPES.has(f.type)) continue;
     if (!Number.isFinite(f.lat) || !Number.isFinite(f.lon) || Math.abs(f.lat) > 90 || Math.abs(f.lon) > 180) continue;
@@ -25,7 +26,8 @@ export function cleanFeatures(features) {
       scope: f.type === 'ramp' ? null : f.scope === 'device' ? 'device' : 'intersection',
       label: f.label ? String(f.label).slice(0, 120) : null,
       detail: f.detail ? String(f.detail).slice(0, 200) : null,
-      observedAt: Number.isFinite(f.observedAt) ? f.observedAt : null,
+      // A date in the future is a typing mistake, and would make the row beat every newer report.
+      observedAt: Number.isFinite(f.observedAt) && f.observedAt <= latest ? f.observedAt : null,
     };
     let any = false;
     for (const [k, allowed] of Object.entries(ALLOWED)) {
