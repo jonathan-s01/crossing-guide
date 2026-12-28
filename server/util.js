@@ -95,7 +95,8 @@ export function compass(deg) {
 }
 
 export function parseCoord(value, min, max, name) {
-  const n = typeof value === 'number' ? value : Number(String(value ?? '').trim());
+  const text = String(value ?? '').trim();
+  const n = text === '' ? NaN : Number(text); // Number('') is 0, which is a real place
   if (!Number.isFinite(n) || n < min || n > max) {
     throw new HttpError(400, `${name} must be a number between ${min} and ${max}`);
   }

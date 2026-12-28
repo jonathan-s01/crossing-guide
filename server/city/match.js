@@ -111,21 +111,23 @@ export function matchCity(items, rows, meta) {
   for (const [key, bySource] of perCrossing) {
     for (const list of bySource.values()) {
       const kerbs = list.map((r) => r.kerb).filter(Boolean);
-      const newest = list.reduce((a, b) => ((b.observed_at || 0) > (a.observed_at || 0) ? b : a));
+      // The date must belong to a corner that says this, not to a newer corner that says something else.
+      const newestWith = (field, value) => list.filter((r) => r[field] === value)
+        .reduce((a, b) => ((b.observed_at || 0) > (a.observed_at || 0) ? b : a));
       if (kerbs.length) {
         const worst = KERB_ORDER.find((k) => kerbs.includes(k));
         const without = kerbs.filter((k) => k === 'raised').length;
         const withRamp = kerbs.length - without;
         let detail = `${plural(withRamp, 'curb ramp')} recorded near this crossing`;
         if (without) detail += `, and ${plural(without, 'corner')} recorded without one`;
-        propose(facts, key, 'kerb', factFrom(newest, worst, meta, `${detail}.`), 0);
+        propose(facts, key, 'kerb', factFrom(newestWith('kerb', worst), worst, meta, `${detail}.`), 0);
       }
       const tact = list.map((r) => r.tactile).filter(Boolean);
       if (tact.length) {
         const worst = TACTILE_ORDER.find((t) => tact.includes(t));
         const yes = tact.filter((t) => t === 'yes').length;
         const detail = `${yes} of ${plural(tact.length, 'recorded curb ramp')} near this crossing ${yes === 1 ? 'has' : 'have'} tactile paving.`;
-        propose(facts, key, 'tactile', factFrom(newest, worst, meta, detail), 0);
+        propose(facts, key, 'tactile', factFrom(newestWith('tactile', worst), worst, meta, detail), 0);
       }
     }
   }

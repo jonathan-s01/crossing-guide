@@ -14,7 +14,7 @@ This is an early test version. The name is a placeholder.
 - Reports from users, with an optional "I am at this crossing" check that uses the phone's location and earns more points.
 - Add a crossing that is missing from the map (you must be standing at it).
 - Leaderboard (7 days, 30 days, all time), display names only. Accounts need no email or password. A recovery code moves your account to another device.
-- Download or copy the results as a plain ASCII text file (suitable for a braille display).
+- Download or copy the results as a plain ASCII text file (suitable for a braille display). It gives the date of the search and says when a filter leaves crossings out.
 - Deep link: `?lat=53.54&lon=-113.49&name=Bus%20stop&radius=400` on the app address searches straight away (for links from Bus times).
 - Walking routes: enter a start (or leave it empty for your location) and an end, and get the crossings on or next to the walk in walking order, with the distance from the start. Needs a walking router (see below). Up to 6 km.
 - Last search is kept, so it still shows when you are offline.
@@ -56,7 +56,7 @@ On Jonathan's server this runs as a service named `crossing-guide` in the Quick 
 - Bus times shows a "Crossing Guide" link. It goes to `/crossings/`, which `bus-times/server.js` passes to this app. The link code is in marked blocks in `bus-times/public/index.html` and `bus-times/public/app.js`; delete the blocks to remove it.
 - To separate it later: move the `crossing-guide/` folder out. It has its own `docker-compose.yml`, `Dockerfile` and README, and shares no code with the other apps.
 
-Settings that apply: `RESTRICT_ACCESS=0` turns the network check off (not recommended), `ALLOWED_NETWORKS` changes who may connect. The health check is always open so Docker can see the app is running.
+Settings that apply: `RESTRICT_ACCESS=0` turns the network check on visitors off (not recommended), `ALLOWED_NETWORKS` changes who may connect. If the app is behind a reverse proxy, see `TRUST_PROXY` under "HTTPS is required for the useful parts". The health check is always open so Docker can see the app is running.
 
 ## HTTPS is required for the useful parts
 
@@ -65,7 +65,10 @@ Phones only allow location access and offline support on HTTPS pages (plain `loc
 Easy ways to get HTTPS for testing on your phone:
 
 - Tailscale: run `tailscale serve --bg 3000` on the server. It gives you an `https://your-machine.your-tailnet.ts.net` address that works on any phone signed in to your tailnet, and no ports are opened to the internet.
-- A reverse proxy (Caddy, nginx proxy manager) on a subdomain of a domain you own, with a Let's Encrypt certificate. Set `TRUST_PROXY=1` when you do this.
+- A reverse proxy (Caddy, nginx proxy manager) on a subdomain of a domain you own, with a Let's Encrypt certificate. Set `TRUST_PROXY=1` when you do this. Then:
+  - The proxy must add the visitor's address to the `X-Forwarded-For` header (Caddy and nginx proxy manager do). Only the last address in it is used, because a visitor can make up the earlier ones. With two proxies in a row, the last address is the first proxy's, not the visitor's, so this setup is not supported.
+  - The proxy's own address and the visitor's address must both be in `ALLOWED_NETWORKS`. A missing or unreadable header is refused, so opening the app directly, without the proxy, is refused too (except the health check).
+  - With `RESTRICT_ACCESS=0` visitors may come from anywhere, but the proxy's address must still be allowed.
 
 ## Saving to the iPhone Home Screen
 

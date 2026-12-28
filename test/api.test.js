@@ -328,6 +328,52 @@ test('access list: blocks addresses outside ALLOWED_NETWORKS but keeps the healt
   await shut.close();
 });
 
+test('TRUST_PROXY: visitor and proxy must both be allowed, using the last forwarded address', async () => {
+  const make = (extra) => createApp({
+    port: 0, host: '127.0.0.1', dataDir: null, trustProxy: true, restrictAccess: true, allowedNetworks: '',
+    overpassUrls: [], nominatimUrl: 'http://127.0.0.1:1', overpassCacheMs: 1000, userAgent: 'x', geocodeIntervalMs: 0,
+    overpassRetryDelayMs: 0, ...extra,
+  });
+  const apps = {
+    trusted: make({}),
+    foreignProxy: make({ allowedNetworks: '203.0.113.0/24' }), // the test connects from 127.0.0.1
+    open: make({ restrictAccess: false }),
+    openForeignProxy: make({ restrictAccess: false, allowedNetworks: '203.0.113.0/24' }),
+    noProxy: make({ trustProxy: false }),
+  };
+  const get = (a, fwd, p = '/') => new Promise((resolve, reject) => {
+    http.get({
+      host: '127.0.0.1', port: a.server.address().port, path: p, agent: false,
+      headers: fwd == null ? {} : { 'X-Forwarded-For': fwd },
+    }, (res) => { res.resume(); resolve(res.statusCode); }).on('error', reject);
+  });
+  try {
+    for (const a of Object.values(apps)) await new Promise((r) => a.server.listen(0, '127.0.0.1', r));
+    const { trusted, foreignProxy, open, openForeignProxy, noProxy } = apps;
+    for (const ok of ['192.168.1.20', '100.64.3.4', 'fd7a:115c:a1e0::5', '::ffff:10.0.0.4', '8.8.8.8, 192.168.1.20']) {
+      assert.equal(await get(trusted, ok), 200, ok);
+    }
+    for (const bad of [null, '', '8.8.8.8', '192.168.1.20, 8.8.8.8', 'unknown', '192.168.1.20,', '192.168.1.20:5000',
+      'localhost', '2001:4860:4860::8888', ['192.168.1.20', '8.8.8.8']]) {
+      assert.equal(await get(trusted, bad), 403, String(bad));
+    }
+    assert.equal(await get(trusted, null, '/api/health'), 200);
+    assert.equal(await get(foreignProxy, '203.0.113.9'), 403, 'direct connection with a made-up header');
+    assert.equal(await get(open, '8.8.8.8'), 200);
+    assert.equal(await get(open, null), 200);
+    assert.equal(await get(openForeignProxy, '203.0.113.9'), 403);
+    assert.equal(await get(noProxy, '8.8.8.8'), 200, 'the header is ignored without TRUST_PROXY');
+
+    // Changing the made-up part of the header does not dodge the limit (10 routes a minute).
+    const codes = [];
+    for (let i = 0; i < 11; i += 1) codes.push(await get(trusted, `10.9.9.${i}, 192.168.1.50`, '/api/route?fromLat=x'));
+    assert.deepEqual(codes, [...Array(10).fill(400), 429]);
+    assert.equal(await get(trusted, '192.168.1.51', '/api/route?fromLat=x'), 400, 'another visitor has their own limit');
+  } finally {
+    for (const a of Object.values(apps)) await a.close();
+  }
+});
+
 test('moderation: admin can hide a report and block a user; off without token', async () => {
   const token = await register('Spammy Sam');
   const rep = await call('/api/reports', { method: 'POST', token, body: { key: 'osm:node:1005', button: 'yes', note: 'bad note' } });

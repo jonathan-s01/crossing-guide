@@ -70,6 +70,15 @@ test('cleanFeatures drops bad coordinates, unknown values and rows with no facts
   assert.equal(out[0].scope, 'intersection');
 });
 
+test('cleanFeatures ignores dates in the future, so a typing mistake cannot beat newer reports', () => {
+  const past = Date.UTC(2020, 0, 1);
+  const f = { lat: 45, lon: -73, type: 'signal', audible: 'yes' };
+  const out = cleanFeatures([
+    { ...f, extId: 'a', observedAt: past }, { ...f, extId: 'b', observedAt: Date.now() + 400 * 86400_000 },
+  ]);
+  assert.deepEqual(out.map((x) => x.observedAt), [past, null]);
+});
+
 // ---------- loaders, against recorded shapes of each portal ----------
 
 test('Calgary loader: yes and no for audible signals and buttons, beacons apart, fire signals skipped', async () => {
@@ -106,10 +115,12 @@ test('Toulouse and Montreal loaders read Opendatasoft and GeoJSON', async () => 
     ['/exports/json', [
       { geo_point_2d: { lon: 1.43, lat: 43.63 }, numero: 37, nom: 'FERRY - ETATS UNIS', date_maj: '2017-12-05', sonore: 'VOCAL', etat: 'En service' },
       { geo_point_2d: { lon: 1.44, lat: 43.64 }, numero: 38, nom: 'X', sonore: 'SONORE', etat: 'Hors service' },
+      { geo_point_2d: { lon: 1.45, lat: 43.65 }, numero: 39, nom: 'JEAN-JAURES - BAYARD', sonore: 'SONORE', etat: 'En service' },
     ]],
     ['/catalog/datasets/carrefours-feux-sonores', { metas: { default: { data_processed: '2026-12-03T03:02:05+00:00' } } }],
   ]));
-  assert.equal(t.features.filter(Boolean).length, 1);
+  assert.equal(t.features.filter(Boolean).length, 2);
+  assert.equal(t.features[2].label, 'Jean-Jaures and Bayard', 'a hyphen inside a name stays');
   assert.equal(t.features[0].label, 'Ferry and Etats Unis');
   assert.match(t.features[0].detail, /voice message/);
   assert.equal(t.dataDate, Date.parse('2026-12-03T03:02:05+00:00'));
@@ -231,6 +242,19 @@ test('matching: unmatched signals become one crossing per cluster; ramps attach 
   assert.equal(f.kerb.value, 'raised');
   assert.equal(f.kerb.detail, '1 curb ramp recorded near this crossing, and 1 corner recorded without one.');
   assert.equal(f.tactile.value, 'yes');
+});
+
+test('matching: a combined ramp fact is dated by a corner that says it, not by a newer different corner', () => {
+  const old = Date.UTC(2010, 0, 1);
+  const recent = Date.UTC(2022, 0, 1);
+  const { facts } = matchCity([{ key: 'osm:node:1', ...at(0, 0), osm: { kind: 'marked' } }], [
+    row({ source: 'sf-ramps', ext_id: 'r1', ...at(0.00005, 0), type: 'ramp', kerb: 'raised', observed_at: old }),
+    row({ source: 'sf-ramps', ext_id: 'r2', ...at(0, 0.00005), type: 'ramp', kerb: 'lowered', tactile: 'no', observed_at: old }),
+    row({ source: 'sf-ramps', ext_id: 'r3', ...at(-0.00005, 0), type: 'ramp', kerb: 'lowered', tactile: 'yes', observed_at: recent }),
+  ], META);
+  const f = facts.get('osm:node:1');
+  assert.deepEqual([f.kerb.value, f.kerb.at], ['raised', old]);
+  assert.deepEqual([f.tactile.value, f.tactile.at], ['no', old]);
 });
 
 test('merging: newest wins, an intersection-wide city record does not override a specific crossing', () => {
